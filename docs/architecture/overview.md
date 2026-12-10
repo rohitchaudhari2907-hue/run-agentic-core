@@ -1,26 +1,26 @@
-# Architecture Overview (M1)
+# Architecture Overview (M1 + M2)
 
 RUN Agentic Core is a **modular monolith** following pragmatic Clean Architecture. See ADR-0001.
 
 ```
             HTTP
-              │
-   ┌──────────▼───────────┐   api            FastAPI routers, Pydantic schemas,
-   │         api          │                  middleware, exception handlers
-   └──────────┬───────────┘
-   ┌──────────▼───────────┐   application    use cases, ports (AgentRuntime Protocol)
-   │     application      │
-   └──────────┬───────────┘
-   ┌──────────▼───────────┐   domain         AgentDefinition, AgentInput, AgentResult,
-   │        domain        │                  ExecutionContext, errors (stdlib only)
-   └──────────▲───────────┘
-   ┌──────────┴───────────┐   infrastructure adapters implementing ports
-   │    infrastructure    │                  (MockAgentRuntime; OpenAI/Anthropic/DB later)
-   └──────────────────────┘
+              |
+   +----------v-----------+   api            FastAPI routers, Pydantic schemas, middleware,
+   |         api          |                  exception handlers, composition root
+   +----------+-----------+
+   +----------v-----------+   application    use cases (registry, execution), ports (AgentRuntime,
+   |     application      |                  AgentRepository, SchemaValidator, RuntimeProvider),
+   +----------+-----------+                  AgentFactory, Python handler registry
+   +----------v-----------+   domain         Agent, AgentVersion, AgentConfig, lifecycle rules,
+   |        domain        |                  frozen JSON, ExecutionContext, errors (stdlib only)
+   +----------^-----------+
+   +----------+-----------+   infrastructure adapters implementing ports: in-memory repository,
+   |    infrastructure    |                  JSON Schema adapter, mock/python runtime providers,
+   +----------------------+                  MockAgentRuntime (OpenAI/Anthropic/PostgreSQL later)
         core: settings, logging, correlation-ID context (cross-cutting, no business logic)
 ```
 
-**Rules.** `domain` imports nothing from the other layers or from vendors. `application` imports only `domain`. `infrastructure` implements `application` ports. `api` wires everything together in `api/dependencies.py` (composition root) and may use `domain` types in contracts. `core` is importable by all layers but contains no business rules. Pydantic is used only at API and configuration boundaries; domain models are frozen dataclasses.
+**Rules.** `domain` imports nothing from the other layers or from vendors. `application` imports only `domain`. `infrastructure` implements `application` ports. `api` wires everything together in `api/container.py` and `api/dependencies.py` (composition root) and may use `domain` types in contracts. `core` is importable by all layers but contains no business rules. Pydantic is used only at API and configuration boundaries; domain models are frozen dataclasses.
 
 ## Request flow: `POST /api/v1/agents/mock/execute`
 
@@ -42,3 +42,27 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
 ## Known extension points
 
 `AgentRuntime` (providers), `Settings` (new `RUN_AGENTIC_*` fields), `api/v1/router.py` (new routers). Future persistence, registry and auth plug in through new application ports and FastAPI dependencies.
+
+
+## M2: Agent Management
+
+```
+ create_app(settings, python_handlers=…, runtime_providers=…)   (host application, at startup)
+        │ build_container: InMemoryAgentRepository, JsonSchemaValidatorAdapter,
+        │                  frozen PythonHandlerRegistry, AgentFactory(mock, python, …)
+        ▼
+ /agents… ──▶ AgentRegistryService ──▶ AgentRepository (port) ──▶ in-memory adapter (M3: PostgreSQL)
+ /agents/{id}/execute ──▶ ExecuteRegisteredAgentUseCase
+        resolve one immutable version snapshot ─▶ freeze + validate input ─▶ AgentFactory.create_runtime
+        ─▶ M1 ExecuteAgentUseCase (timeout, errors, cancellation) ─▶ validate output
+```
+
+- **Identity vs. version vs. runtime vs. role.** `Agent` (UUID + immutable key + runtime type + role) is separate from numbered `AgentVersion`s holding an immutable-once-published `AgentConfig` (ADR-0007).
+- **Immutability.** Configurations and payloads are deeply frozen JSON; repositories return frozen objects, so executions share snapshots safely. Published/archived versions never change.
+- **Concurrency.** Atomic repository operations with optimistic revisions; races produce exactly one winner (ADR-0008).
+- **Extensibility.** New runtime types register as `RuntimeProvider`s at the composition root; the execution engine is untouched. Python handlers are an explicit, frozen allowlist (ADR-0010).
+- **Validation.** Restricted JSON Schema behind a port; limits and honest CPU-bound caveats in ADR-0009.
+- **Deadline and resources.** One deadline from request start covers input validation, runtime creation, execution and output validation, with explicit expiry checks between stages. Large validations use a bounded worker pool whose slots are held until the work really ends; the pool is released at application shutdown.
+- **Limits of M2.** In-memory data is lost on restart; single process; no authentication; handlers and CPU-bound validation cannot be force-interrupted. See specification 002 §11.
+
+Full specification: [002-agent-management.md](../specifications/002-agent-management.md).

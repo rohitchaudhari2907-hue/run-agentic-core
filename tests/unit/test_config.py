@@ -77,3 +77,26 @@ def test_env_example_contains_no_secrets() -> None:
     text = (ROOT / ".env.example").read_text()
     # Horizontal whitespace only: an empty placeholder like "OPENAI_API_KEY=" is allowed.
     assert not re.search(r"(?im)^\w*(api[_-]?key|secret|token|password)\w*[ \t]*=[ \t]*\S+", text)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_request_body_bytes": 10},
+        {"max_schema_nodes": 0},
+        {"max_schema_depth": 100},
+        {"max_payload_bytes": 1},
+        {"max_validation_work": 0},
+        {"compiled_schema_cache_size": 0},
+    ],
+)
+def test_m2_limits_are_validated(overrides: dict[str, int]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **overrides)
+
+
+def test_m2_limit_defaults_are_conservative() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.max_request_body_bytes == 1_048_576
+    assert (settings.max_schema_bytes, settings.max_schema_nodes) == (32_768, 256)
+    assert settings.max_payload_bytes == 65_536

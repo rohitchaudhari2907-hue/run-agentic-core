@@ -4,7 +4,11 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from run_agentic.api.container import Container
+from run_agentic.application.agent_factory import AgentFactory
+from run_agentic.application.agent_registry import AgentRegistryService
 from run_agentic.application.execute_agent import ExecuteAgentUseCase
+from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.ports import AgentRuntime
 from run_agentic.core.config import Settings
 from run_agentic.domain.agents import AgentDefinition
@@ -36,3 +40,31 @@ def get_execute_agent_use_case(
 
 
 ExecuteAgentUseCaseDep = Annotated[ExecuteAgentUseCase, Depends(get_execute_agent_use_case)]
+
+
+# --- M2 agent management ----------------------------------------------------------------------
+
+
+def get_container(request: Request) -> Container:
+    container: Container = request.app.state.container
+    return container
+
+
+ContainerDep = Annotated[Container, Depends(get_container)]
+
+
+def get_registry_service(container: ContainerDep) -> AgentRegistryService:
+    return container.registry
+
+
+def get_registered_executor(container: ContainerDep) -> ExecuteRegisteredAgentUseCase:
+    return container.executor
+
+
+def get_agent_factory(container: ContainerDep) -> AgentFactory:
+    return container.factory
+
+
+RegistryServiceDep = Annotated[AgentRegistryService, Depends(get_registry_service)]
+RegisteredExecutorDep = Annotated[ExecuteRegisteredAgentUseCase, Depends(get_registered_executor)]
+AgentFactoryDep = Annotated[AgentFactory, Depends(get_agent_factory)]

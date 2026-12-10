@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
+from run_agentic.domain.json_types import JsonObject, freeze_json_object
+
 
 class ExecutionStatus(StrEnum):
     """Outcome of an agent execution. Failures are raised as domain errors, not statuses."""
@@ -26,9 +28,22 @@ class AgentDefinition:
 
 @dataclass(frozen=True, slots=True)
 class AgentInput:
-    """Input handed to an agent runtime."""
+    """Input handed to an agent runtime.
 
-    message: str
+    Exactly one representation must be provided: the legacy M1 text ``message`` or the
+    structured JSON object ``data`` (deeply frozen on construction). Supplying both or neither
+    is rejected so that an execution can never silently run without its required input.
+    """
+
+    message: str | None = None
+    data: JsonObject | None = None
+
+    def __post_init__(self) -> None:
+        if (self.message is None) == (self.data is None):
+            msg = "AgentInput requires exactly one of 'message' or 'data'."
+            raise ValueError(msg)
+        if self.data is not None:
+            object.__setattr__(self, "data", freeze_json_object(self.data))
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,11 +60,24 @@ class TokenUsage:
 
 @dataclass(frozen=True, slots=True)
 class AgentResult:
-    """Result returned by an agent runtime."""
+    """Result returned by an agent runtime.
 
-    output: str
+    Exactly one of the legacy text ``output`` (M1) or the structured JSON object ``data`` must be
+    provided. Structured data is deeply frozen on construction; non-JSON data raises
+    :class:`~run_agentic.domain.json_types.JsonValueError`.
+    """
+
+    output: str | None = None
     status: ExecutionStatus = ExecutionStatus.COMPLETED
     usage: TokenUsage = field(default_factory=TokenUsage)
+    data: JsonObject | None = None
+
+    def __post_init__(self) -> None:
+        if (self.output is None) == (self.data is None):
+            msg = "AgentResult requires exactly one of 'output' or 'data'."
+            raise ValueError(msg)
+        if self.data is not None:
+            object.__setattr__(self, "data", freeze_json_object(self.data))
 
 
 @dataclass(frozen=True, slots=True)

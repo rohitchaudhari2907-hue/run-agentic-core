@@ -69,20 +69,59 @@ Every response carries an `X-Correlation-ID` header (a valid inbound value of 8�
 | 500 | `AGENT_EXECUTION_FAILED` / `INTERNAL_ERROR` | Runtime or unexpected failure (no stack traces) |
 | 504 | `AGENT_TIMEOUT` | Execution exceeded `RUN_AGENTIC_EXECUTION_TIMEOUT_SECONDS` |
 
+### Agent management (M2)
+
+> **Registry data is stored in memory and is lost when the server stops. It also lives in a single process:** run exactly one worker (never `--workers N`, never multiple instances), otherwise each process has its own, different registry. Persistence arrives in M3.
+
+Register, publish and run an agent with the built-in `mock` runtime (see [specification 002](docs/specifications/002-agent-management.md) for every endpoint):
+
+```powershell
+$base = "http://127.0.0.1:8000/api/v1"
+$cfg = @{ display_name="Demo"; description="demo"
+          input_schema=@{type="object"; properties=@{text=@{type="string"}}; required=@("text")}
+          output_schema=@{type="object"}; runtime_config=@{} }
+$agent = Invoke-RestMethod "$base/agents" -Method Post -ContentType "application/json" `
+  -Body (@{ key="demo-agent"; runtime_type="mock"; config=$cfg } | ConvertTo-Json -Depth 10)
+$id = $agent.agent.id
+Invoke-RestMethod "$base/agents/$id/versions/1/publish" -Method Post -ContentType "application/json" `
+  -Body (@{ expected_revision=$agent.version.revision } | ConvertTo-Json)
+Invoke-RestMethod "$base/agents/$id/execute" -Method Post -ContentType "application/json" `
+  -Body (@{ input=@{ text="hello" } } | ConvertTo-Json)
+```
+
+Key rules: versions are `DRAFT → PUBLISHED → ARCHIVED`; published versions are immutable (create a new draft to change them); every mutation sends the `revision` it last saw (409 `VERSION_CONFLICT` if stale); the default version is the highest published one (archiving it falls back to the next); only the `standalone` role is supported until M6. `GET /api/v1/runtimes` lists runtime types, config schemas and registered Python handlers.
+
+**Custom Python agents** are registered by the host application in code, never through the API:
+
+```python
+from run_agentic.application.python_handlers import HandlerRequest, HandlerResult
+from run_agentic.main import create_app
+
+
+async def my_handler(request: HandlerRequest) -> HandlerResult:
+    return HandlerResult({"text": str(request.input["text"]).upper()})
+
+
+app = create_app(python_handlers={"my-handler": my_handler})  # then use runtime_type "python",
+# runtime_config {"handler": "my-handler"}
+```
+
+Schemas use a restricted JSON Schema 2020-12 subset (no `$ref`, no `pattern`); see the specification. Large validations use a bounded worker pool (`RUN_AGENTIC_MAX_CONCURRENT_VALIDATIONS`); validation and trusted handlers still cannot be force-interrupted by the timeout, which is tracked in the production-readiness gate.
+
 ## Configuration
 
 All framework settings use the `RUN_AGENTIC_` prefix; see [.env.example](.env.example) (kept in sync with the code by a test). External tracing is disabled and cannot be enabled in M1. Vendor variables (for example `OPENAI_AGENTS_DISABLE_TRACING`) are documented separately in that file. **Never commit `.env` or API keys.**
 
 ## Security status and deployment prerequisites
 
-M1 is a **localhost development foundation**. It has no authentication, authorization, rate limiting or request-body size limit, so it must not be exposed to a network. Before any external deployment these are mandatory (tracked in the production-readiness gate in [docs/ROADMAP.md](docs/ROADMAP.md)): request-body size limits, authentication, role-based authorization, tenant isolation, rate limiting, secret management, dependency vulnerability scanning, TLS, and the other listed items.
+The service is a **localhost development foundation**. It has no authentication, authorization or rate limiting, so it must not be exposed to a network. Request bodies are limited on the stream (default 1 MiB, `RUN_AGENTIC_MAX_REQUEST_BODY_BYTES`), but a reverse-proxy limit is still required. Before any external deployment these are mandatory (tracked in the production-readiness gate in [docs/ROADMAP.md](docs/ROADMAP.md)): authentication, role-based authorization, tenant isolation, rate limiting, secret management, dependency vulnerability scanning, TLS, and the other listed items.
 
 Safe defaults already in place: server binds to 127.0.0.1 in the documented command; `production` rejects `LOG_LEVEL=DEBUG` and turns API docs off by default; external tracing cannot be enabled; logs never contain request bodies, prompts or outputs; validation errors never echo submitted values.
 
 ## Develop
 
 ```powershell
-uv run pytest --cov            # tests + coverage (fails below 90%)
+uv run pytest --cov            # tests + coverage (fails below 90%); only tests/ is collected
 uv run ruff check .            # lint
 uv run ruff format --check .   # formatting (use `uv run ruff format .` to fix)
 uv lock --check                # lockfile matches pyproject.toml
@@ -93,16 +132,20 @@ uv pip check                   # installed dependencies are consistent
 
 ```
 src/run_agentic/
-  api/             FastAPI routers, schemas, middleware, exception handlers
-  application/     use cases and ports (AgentRuntime interface)
-  domain/          pure dataclasses and errors (no framework imports)
-  infrastructure/  adapters (mock runtime; real providers arrive later)
+  api/             FastAPI routers, schemas, middleware, exception handlers, composition root
+  application/     use cases and ports (AgentRuntime, AgentRepository, SchemaValidator, ...)
+  domain/          pure dataclasses, lifecycle rules and errors (standard library only)
+  infrastructure/  adapters (in-memory repository, JSON Schema, mock/python runtimes)
   core/            settings, logging, correlation-ID context
-tests/             unit/ and api/ tests
+tests/             unit/, contract/ (repository contract suite), api/ and support/ (test-only handlers)
 docs/              ROADMAP, architecture, specifications, ADRs
 ```
 
 Dependencies point inward only: `api → application → domain`; `infrastructure → application/domain`. Details in [docs/architecture/overview.md](docs/architecture/overview.md) and [docs/adr/](docs/adr/).
+
+## Versioning
+
+The **framework release version** (currently `0.2.0`) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
 
 ## Repositories
 

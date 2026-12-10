@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "run-agentic-core"
-version = "0.1.0"
+dynamic = ["version"]
 description = "RUN Agentic Solution - reusable, provider-independent enterprise Agentic AI framework (core)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -13,6 +13,8 @@ dependencies = [
     "uvicorn>=0.56,<1",
     "pydantic>=2.14,<3",
     "pydantic-settings>=2.16,<3",
+    "jsonschema>=4.26,<5",
+    "referencing>=0.37,<1",
 ]
 
 [dependency-groups]
@@ -24,6 +26,9 @@ dev = [
     "ruff>=0.17,<1",
 ]
 
+[tool.hatch.version]
+path = "src/run_agentic/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/run_agentic"]
 
@@ -34,9 +39,15 @@ default-groups = ["dev"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+# Untracked scratch files outside the official source/test trees (never linted or collected).
+extend-exclude = ["test_openai.py", "requirements.txt"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "S", "PT", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["run_agentic"]
+known-third-party = ["support", "agent_repository_contract"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
@@ -45,7 +56,9 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "S", "PT", "RUF"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+pythonpath = ["tests"]
+addopts = "-ra --strict-markers --ignore=test_openai.py"
+norecursedirs = [".venv", "node_modules", ".git", "*.egg-info"]
 
 [tool.coverage.run]
 source = ["run_agentic"]
