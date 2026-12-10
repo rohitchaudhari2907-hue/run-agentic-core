@@ -1,0 +1,173 @@
+"""Pydantic API contracts for M2 agent management."""
+
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from run_agentic.domain.agent_registry import AgentLifecycleStatus, AgentRole
+from run_agentic.domain.agents import ExecutionStatus
+
+
+class _Strict(BaseModel):
+    """Request models reject unknown fields so unimplemented settings are never silently ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ExecutionConfigModel(_Strict):
+    timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description="Per-execution timeout; must not exceed the server's execution timeout.",
+    )
+
+
+class AgentConfigRequest(_Strict):
+    display_name: str = Field(min_length=1, max_length=100, examples=["Echo agent"])
+    description: str = Field(default="", max_length=1000)
+    input_schema: dict[str, Any] = Field(
+        description="JSON Schema (2020-12 subset, root type 'object'). No references or patterns."
+    )
+    output_schema: dict[str, Any] = Field(description="JSON Schema for the agent output.")
+    runtime_config: dict[str, Any] = Field(
+        default_factory=dict, description="Runtime-specific configuration; see GET /runtimes."
+    )
+    execution: ExecutionConfigModel = Field(default_factory=ExecutionConfigModel)
+
+
+class RegisterAgentRequest(_Strict):
+    key: str = Field(
+        pattern=r"^[a-z][a-z0-9-]{1,62}$",
+        description="Unique, immutable, URL-safe agent key.",
+        examples=["echo-agent"],
+    )
+    runtime_type: str = Field(examples=["python"], description="One of GET /runtimes.")
+    role: AgentRole = Field(default=AgentRole.STANDALONE, description="Only 'standalone' in M2.")
+    config: AgentConfigRequest
+
+
+class UpdateDraftRequest(_Strict):
+    expected_revision: int = Field(ge=1, description="Version revision last seen by the client.")
+    config: AgentConfigRequest
+
+
+class VersionRevisionRequest(_Strict):
+    expected_revision: int = Field(ge=1, description="Version revision last seen by the client.")
+
+
+class CreateDraftRequest(_Strict):
+    expected_agent_revision: int = Field(
+        ge=1, description="Agent revision last seen by the client."
+    )
+    base_version: int | None = Field(
+        default=None, ge=1, description="Defaults to the latest version."
+    )
+
+
+class ArchiveAgentRequest(_Strict):
+    expected_agent_revision: int = Field(ge=1)
+
+
+class ExecuteAgentRequest(_Strict):
+    input: dict[str, Any] = Field(description="Structured input; validated against input_schema.")
+    version: int | None = Field(
+        default=None,
+        ge=1,
+        description="Explicit published version; defaults to the highest published.",
+    )
+
+
+class ExecutionConfigResponse(BaseModel):
+    timeout_seconds: float | None
+
+
+class AgentConfigResponse(BaseModel):
+    config_schema_version: int
+    display_name: str
+    description: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    runtime_config: dict[str, Any]
+    execution: ExecutionConfigResponse
+
+
+class VersionResponse(BaseModel):
+    version_id: UUID
+    agent_id: UUID
+    number: int
+    status: AgentLifecycleStatus
+    revision: int = Field(description="Send as expected_revision when updating this version.")
+    config: AgentConfigResponse
+    created_at: datetime
+    updated_at: datetime
+    published_at: datetime | None
+    archived_at: datetime | None
+
+
+class AgentResponse(BaseModel):
+    id: UUID
+    key: str
+    runtime_type: str
+    role: AgentRole
+    status: AgentLifecycleStatus
+    display_name: str
+    description: str
+    default_version: int | None = Field(description="Version executed when none is requested.")
+    latest_version: int
+    revision: int = Field(
+        description="Send as expected_agent_revision when creating drafts/archiving."
+    )
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None
+
+
+class RegisterAgentResponse(BaseModel):
+    agent: AgentResponse
+    version: VersionResponse
+
+
+class AgentListResponse(BaseModel):
+    items: list[AgentResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class VersionListResponse(BaseModel):
+    items: list[VersionResponse]
+
+
+class ArchiveAgentResponse(BaseModel):
+    agent: AgentResponse
+    versions: list[VersionResponse]
+
+
+class AgentExecuteResponse(BaseModel):
+    execution_id: str
+    correlation_id: str
+    agent_id: UUID
+    agent_key: str
+    version: int
+    version_id: UUID
+    status: ExecutionStatus
+    output: dict[str, Any]
+    duration_ms: float
+    usage: dict[str, int]
+
+
+class RuntimeInfo(BaseModel):
+    type: str
+    description: str
+    runtime_config_schema: dict[str, Any]
+    details: dict[str, Any]
+
+
+class RuntimesResponse(BaseModel):
+    items: list[RuntimeInfo]
+    supported_roles: list[AgentRole]
+
+
+SortOption = Literal["key", "-key", "created_at", "-created_at", "updated_at", "-updated_at"]

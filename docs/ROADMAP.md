@@ -1,6 +1,6 @@
 # RUN Agentic Solution — Master Roadmap
 
-Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M1 completion.
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M2 completion (release v0.2.0).
 
 Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
 
@@ -9,7 +9,7 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 | ID | Milestone | Repo | Depends on | Status |
 |---|---|---|---|---|
 | M1 | Core Framework Foundation | core | — | ✅ |
-| M2 | Agent Management | core | M1 | ⬜ |
+| M2 | Agent Management | core | M1 | ✅ |
 | M3 | Persistence and Execution History | core | M1 | ⬜ |
 | M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | ⬜ |
 | M5 | Prompt and Tool Management | core | M2, M3 | ⬜ |
@@ -39,18 +39,22 @@ Sequencing notes: M8 authentication/tenant context should be introduced before a
 - ✅ `GET /api/v1/health` (liveness), `POST /api/v1/agents/mock/execute`
 - ✅ README (Windows), architecture overview, ADRs 0001–0006
 
-## M2 — Agent Management (core)
-**Acceptance:** agents can be registered, created from configuration or Python classes, versioned and executed by ID through the existing runtime port; structured input/output schemas are validated; invalid configurations are rejected; unit and API tests pass.
+## M2 — Agent Management (core) ✅
+**Acceptance:** see [docs/specifications/002-agent-management.md](specifications/002-agent-management.md). Data is **in memory and lost on restart**; PostgreSQL arrives in M3 behind the same `AgentRepository` port.
 
-- ⬜ Agent Registry
-- ⬜ Agent Factory and dynamic agent creation
-- ⬜ Agent configuration (configuration-driven agents)
-- ⬜ Custom Python agents
-- ⬜ Supervisor agents
-- ⬜ Specialist sub-agents
-- ⬜ Agent versioning
-- ⬜ Structured input and output schemas
-- ⬜ Agent lifecycle management
+Scope note: the `supervisor` and `specialist` roles are part of the domain model but are deliberately rejected until orchestration (M6); those two capabilities stay ⬜ and are not part of M2 completion.
+
+- ✅ Agent Registry (register, get, list/search/paginate, drafts, versions, publish, archive)
+- ✅ Agent Factory and runtime registry (`mock` and `python` runtimes; extensible providers)
+- ✅ Agent configuration (configuration-driven agents; unimplemented settings rejected)
+- ✅ Custom Python agents (trusted, explicitly registered, frozen allowlist; no dynamic imports)
+- ⬜ Supervisor agents (role exists in the domain model; rejected until orchestration, M6)
+- ⬜ Specialist sub-agents (role exists in the domain model; rejected until orchestration, M6)
+- ✅ Agent versioning (immutable published versions, default-version selection, archive fallback)
+- ✅ Structured input and output schemas (restricted JSON Schema 2020-12, bounded validation)
+- ✅ Agent lifecycle management (DRAFT / PUBLISHED / ARCHIVED, optimistic concurrency)
+- ✅ Request-body size limit on the ASGI stream (application level; see production gate)
+- ✅ ADRs 0007–0011, specification 002
 
 ## M3 — Persistence and Execution History (core)
 **Acceptance:** PostgreSQL 17 schema managed by Alembic migrations; repositories behind application ports; execution records persisted and queryable; readiness endpoint checks the database; tests run against a real PostgreSQL instance.
@@ -152,7 +156,7 @@ Sequencing notes: M8 authentication/tenant context should be introduced before a
 ## M10 — Deployment, Versioning and SDK (core)
 **Acceptance:** published agent and workflow versions are immutable; activation and rollback work per environment with history; the SDK installs from a wheel and runs an agent end to end; CI (GitHub Actions) runs lint, tests and a Docker build.
 
-- ⬜ Immutable published agent versions
+- ⬜ Immutable published agent versions (version immutability and default selection exist since M2; this item covers immutable *deployments* and workflow versions)
 - ⬜ Workflow versioning
 - ⬜ Environment-specific configuration
 - ⬜ Publishing and activation
@@ -164,11 +168,13 @@ Sequencing notes: M8 authentication/tenant context should be introduced before a
 - ⬜ GitHub Actions CI
 
 ## Production-readiness gate (core) — mandatory before any external deployment
-No instance may be reachable from outside localhost until every item below is ✅. Items are owned by the milestone shown but tracked here so none is lost. The M1 service is a localhost development foundation only: it has **no authentication, no authorization, no rate limiting and no request-body size limit**.
+No instance may be reachable from outside localhost until every item below is ✅. Items are owned by the milestone shown but tracked here so none is lost. The service is a localhost development foundation only: it has **no authentication, no authorization and no rate limiting** (request bodies are size-limited on the stream since M2). Authentication and authorization are deliberately **not** part of M2.
 
 | Requirement | Owner | Status |
 |---|---|---|
-| Request-body size limits (application and reverse proxy) | M8 (interim: proxy limit) | ⬜ |
+| Request-body size limits (application and reverse proxy) | M2 (application ✅), M8 (reverse proxy) | 🟨 |
+| Strong execution isolation: CPU-bound schema validation and trusted Python handlers run in-process and cannot be force-interrupted; needs process-level isolation with hard CPU/memory/time limits (M2 only bounds concurrency: worker-pool slots are held until work really ends) | M8, M10 | ⬜ |
+| Persistent, multi-process-safe agent registry (the M2 in-memory repository is single-process and lost on restart) | M3 | ⬜ |
 | Authentication | M8 | ⬜ |
 | Role-based authorization | M8 | ⬜ |
 | Tenant isolation | M8 | ⬜ |
@@ -176,6 +182,7 @@ No instance may be reachable from outside localhost until every item below is �
 | Secret management (no secrets in env files or logs; rotation) | M8 | ⬜ |
 | Agent execution security: tool allowlists, execution sandboxing, turn/recursion/budget limits, prompt-injection protection, human approval for sensitive actions | M5, M6, M8 | ⬜ |
 | Production-safe logging: ✅ no bodies/prompts/outputs logged; ✅ DEBUG rejected in production; ⬜ log redaction filter, retention and access policy | M1 (partial), M8, M9 | 🟨 |
+| Resource safeguards verified in M2: ✅ bounded validation worker pool, ✅ single execution deadline incl. validation, ✅ no runtime start after expiry, ✅ bounded error details, ✅ bounded compiled-schema cache; ⬜ per-client quotas and rate limiting | M2 (partial), M8 | 🟨 |
 | Production-safe configuration: ✅ docs off by default and DEBUG rejected in production, ✅ tracing cannot be enabled; ⬜ startup config audit | M1 (partial), M10 | 🟨 |
 | Durable checkpointing (persisted, resumable, tested under failure) | M6 (LangGraph evaluation) | ⬜ |
 | Agent evaluation and regression testing in CI | M9, M10 | ⬜ |

@@ -3,6 +3,7 @@
 import logging
 import time
 
+from fastapi import HTTPException
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -59,3 +60,47 @@ class CorrelationIdMiddleware:
                 },
             )
             reset_correlation_id(token)
+
+
+class BodySizeLimitMiddleware:
+    """Rejects request bodies larger than ``max_bytes`` by counting the ASGI request stream.
+
+    ``Content-Length`` is only a fast path: the real byte count of the stream is enforced, so a
+    missing header, a lying header or chunked transfer encoding cannot bypass the limit, and the
+    body is never buffered beyond the limit. The limit is applied while the application *reads*
+    the body (before it is parsed). Exceeding it raises ``HTTPException(413)``, which the global
+    handler turns into the standard error envelope with the correlation ID.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = Headers(scope=scope).get("content-length")
+        declared_too_large = (
+            declared is not None and declared.isdigit() and int(declared) > self.max_bytes
+        )
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            if declared_too_large:
+                raise self._too_large()
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise self._too_large()
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+    def _too_large(self) -> HTTPException:
+        return HTTPException(
+            status_code=413, detail=f"Request body exceeds the limit of {self.max_bytes} bytes."
+        )

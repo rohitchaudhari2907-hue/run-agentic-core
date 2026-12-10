@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from run_agentic import __version__
 from run_agentic.api.dependencies import get_agent_runtime
 from run_agentic.core.config import Settings
 from run_agentic.domain.agents import AgentResult
@@ -44,7 +45,7 @@ def test_health_returns_200(client: TestClient) -> None:
     assert response.json() == {
         "status": "ok",
         "service": "run-agentic-core",
-        "version": "0.1.0",
+        "version": __version__,
         "environment": "test",
     }
 

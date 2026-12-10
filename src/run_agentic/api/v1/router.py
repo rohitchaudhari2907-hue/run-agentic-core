@@ -2,8 +2,11 @@
 
 from fastapi import APIRouter
 
-from run_agentic.api.v1 import health, mock_agent
+from run_agentic.api.v1 import agents, health, mock_agent, runtimes
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(health.router)
+# The static M1 mock route must be registered before the parametrised /agents/{agent_id} routes.
 api_v1_router.include_router(mock_agent.router)
+api_v1_router.include_router(agents.router)
+api_v1_router.include_router(runtimes.router)

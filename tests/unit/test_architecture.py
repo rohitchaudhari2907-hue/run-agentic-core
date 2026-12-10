@@ -24,6 +24,13 @@ THIRD_PARTY: dict[str, set[str]] = {
     "core": {"pydantic", "pydantic_settings"},
     "api": {"fastapi", "starlette", "pydantic"},
 }
+# Narrowly scoped exceptions (ADR-0009): only the JSON Schema adapter may import these.
+FILE_THIRD_PARTY: dict[str, set[str]] = {
+    "infrastructure/json_schema_validator.py": {"jsonschema", "referencing"},
+}
+# Dynamic code execution and import primitives are forbidden anywhere in the source tree.
+FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
+FORBIDDEN_MODULES = {"importlib", "runpy", "pkgutil"}
 
 
 def _imports(path: Path) -> set[str]:
@@ -48,4 +55,53 @@ def test_layer_imports_respect_dependency_direction(layer: str) -> None:
                 allowed = ALLOWED[layer] | {layer}
                 assert target in allowed or target == "", f"{path.name}: {layer} imports {module}"
             elif top not in sys.stdlib_module_names:
-                assert top in THIRD_PARTY[layer], f"{path.name}: {layer} imports {module}"
+                relative = path.relative_to(SRC).as_posix()
+                allowed_third_party = THIRD_PARTY[layer] | FILE_THIRD_PARTY.get(relative, set())
+                assert top in allowed_third_party, f"{path.name}: {layer} imports {module}"
+
+
+def test_third_party_exceptions_are_scoped_to_existing_infrastructure_files() -> None:
+    for relative, packages in FILE_THIRD_PARTY.items():
+        assert relative.startswith("infrastructure/")
+        assert (SRC / relative).is_file()
+        assert packages <= {"jsonschema", "referencing"}
+
+
+def test_no_dynamic_code_execution_or_dynamic_imports_in_source() -> None:
+    for path in SRC.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id not in FORBIDDEN_CALLS, f"{path.name}: {node.func.id}()"
+        assert not _imports(path) & FORBIDDEN_MODULES, f"{path.name} imports a dynamic loader"
+
+
+def test_core_never_imports_business_agents() -> None:
+    for path in SRC.rglob("*.py"):
+        assert not {m.split(".")[0] for m in _imports(path)} & {"run_agentic_agents"}
+
+
+def _module_graph() -> dict[str, set[str]]:
+    graph: dict[str, set[str]] = {}
+    for path in SRC.rglob("*.py"):
+        relative = path.relative_to(SRC.parent).with_suffix("")
+        name = ".".join(relative.parts).removesuffix(".__init__")
+        graph[name] = {m for m in _imports(path) if m.startswith("run_agentic")}
+    return graph
+
+
+def test_no_circular_module_dependencies() -> None:
+    graph = _module_graph()
+    state: dict[str, int] = {}  # 1 = visiting, 2 = done
+
+    def visit(node: str, trail: list[str]) -> None:
+        if state.get(node) == 2 or node not in graph:
+            return
+        assert state.get(node) != 1, "import cycle: " + " -> ".join([*trail, node])
+        state[node] = 1
+        for dependency in graph[node]:
+            visit(dependency, [*trail, node])
+        state[node] = 2
+
+    for module in graph:
+        visit(module, [])

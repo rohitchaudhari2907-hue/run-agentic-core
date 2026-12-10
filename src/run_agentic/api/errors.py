@@ -10,12 +10,32 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from run_agentic.api.schemas import ErrorBody, ErrorDetail, ErrorResponse
 from run_agentic.core.context import CORRELATION_ID_HEADER, get_correlation_id, new_correlation_id
+from run_agentic.domain import errors as domain_errors
 from run_agentic.domain.errors import AgentTimeoutError, RunAgenticError
 
 logger = logging.getLogger(__name__)
 
 _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     AgentTimeoutError: HTTPStatus.GATEWAY_TIMEOUT,
+    domain_errors.PayloadTooLargeError: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    domain_errors.InvalidAgentConfigurationError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.UnsupportedRuntimeError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.UnsupportedRoleError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.HandlerNotRegisteredError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.InvalidQueryError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.AgentInputInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.AgentNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.AgentVersionNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.AgentKeyConflictError: HTTPStatus.CONFLICT,
+    domain_errors.AgentIdConflictError: HTTPStatus.CONFLICT,
+    domain_errors.VersionConflictError: HTTPStatus.CONFLICT,
+    domain_errors.DraftAlreadyExistsError: HTTPStatus.CONFLICT,
+    domain_errors.VersionImmutableError: HTTPStatus.CONFLICT,
+    domain_errors.InvalidStateTransitionError: HTTPStatus.CONFLICT,
+    domain_errors.AgentArchivedError: HTTPStatus.CONFLICT,
+    domain_errors.AgentNotExecutableError: HTTPStatus.CONFLICT,
+    domain_errors.VersionNotExecutableError: HTTPStatus.CONFLICT,
+    # AgentOutputInvalidError, AgentExecutionError and unmapped errors fall back to 500.
 }
 _HTTP_CODES = {
     400: "BAD_REQUEST",
@@ -26,6 +46,7 @@ _HTTP_CODES = {
     413: "PAYLOAD_TOO_LARGE",
 }
 _MAX_LOC_ITEM_LENGTH = 100
+_MAX_ERROR_DETAILS = 50  # bounds response size when a request has very many problems
 
 
 def _correlation_id(request: Request) -> str:
@@ -70,7 +91,7 @@ async def _handle_validation_error(request: Request, exc: Exception) -> JSONResp
             msg=str(error["msg"]),
             type=str(error["type"]),
         )
-        for error in exc.errors()
+        for error in exc.errors()[:_MAX_ERROR_DETAILS]
     ]
     return error_response(
         request,
@@ -96,7 +117,13 @@ async def _handle_http_exception(request: Request, exc: Exception) -> JSONRespon
 async def _handle_domain_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RunAgenticError)  # noqa: S101 - type narrowing for handler
     status_code = _DOMAIN_STATUS.get(type(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
-    return error_response(request, status_code=status_code, code=exc.code, message=exc.message)
+    details = [
+        ErrorDetail(loc=list(i.loc), msg=i.msg, type=i.type)
+        for i in exc.details[:_MAX_ERROR_DETAILS]
+    ] or None
+    return error_response(
+        request, status_code=status_code, code=exc.code, message=exc.message, details=details
+    )
 
 
 async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
