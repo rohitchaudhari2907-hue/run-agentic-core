@@ -1,0 +1,122 @@
+"""Global exception handlers producing the standard error envelope."""
+
+import logging
+from http import HTTPStatus
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from run_agentic.api.schemas import ErrorBody, ErrorDetail, ErrorResponse
+from run_agentic.core.context import CORRELATION_ID_HEADER, get_correlation_id, new_correlation_id
+from run_agentic.domain.errors import AgentTimeoutError, RunAgenticError
+
+logger = logging.getLogger(__name__)
+
+_DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
+    AgentTimeoutError: HTTPStatus.GATEWAY_TIMEOUT,
+}
+_HTTP_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    413: "PAYLOAD_TOO_LARGE",
+}
+_MAX_LOC_ITEM_LENGTH = 100
+
+
+def _correlation_id(request: Request) -> str:
+    return (
+        getattr(request.state, "correlation_id", None)
+        or get_correlation_id()
+        or new_correlation_id()
+    )
+
+
+def error_response(
+    request: Request,
+    *,
+    status_code: int,
+    code: str,
+    message: str,
+    details: list[ErrorDetail] | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """Build the standard error envelope, always including the correlation ID header."""
+    correlation_id = _correlation_id(request)
+    body = ErrorResponse(
+        error=ErrorBody(code=code, message=message, correlation_id=correlation_id, details=details)
+    )
+    response_headers = {**(headers or {}), CORRELATION_ID_HEADER: correlation_id}
+    return JSONResponse(
+        status_code=status_code,
+        content=body.model_dump(mode="json", exclude_none=True),
+        headers=response_headers,
+    )
+
+
+async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RequestValidationError)  # noqa: S101 - type narrowing for handler
+    # Only loc/msg/type are exposed. Pydantic's "input" and "ctx" can contain submitted values.
+    details = [
+        ErrorDetail(
+            loc=[
+                item if isinstance(item, int) else str(item)[:_MAX_LOC_ITEM_LENGTH]
+                for item in error["loc"]
+            ],
+            msg=str(error["msg"]),
+            type=str(error["type"]),
+        )
+        for error in exc.errors()
+    ]
+    return error_response(
+        request,
+        status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+        code="VALIDATION_ERROR",
+        message="Request validation failed.",
+        details=details,
+    )
+
+
+async def _handle_http_exception(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, StarletteHTTPException)  # noqa: S101 - type narrowing for handler
+    phrase = HTTPStatus(exc.status_code).phrase if exc.status_code in HTTPStatus else "HTTP error"
+    return error_response(
+        request,
+        status_code=exc.status_code,
+        code=_HTTP_CODES.get(exc.status_code, f"HTTP_{exc.status_code}"),
+        message=exc.detail if isinstance(exc.detail, str) and exc.detail else phrase,
+        headers=dict(exc.headers) if exc.headers else None,
+    )
+
+
+async def _handle_domain_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RunAgenticError)  # noqa: S101 - type narrowing for handler
+    status_code = _DOMAIN_STATUS.get(type(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+    return error_response(request, status_code=status_code, code=exc.code, message=exc.message)
+
+
+async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    # Runs outside CorrelationIdMiddleware, so the ID is passed explicitly. The traceback is
+    # logged only at DEBUG because exception messages may contain sensitive content.
+    logger.error(
+        "unhandled exception",
+        extra={"correlation_id": _correlation_id(request), "error_type": type(exc).__name__},
+        exc_info=logger.isEnabledFor(logging.DEBUG),
+    )
+    return error_response(
+        request,
+        status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+        code="INTERNAL_ERROR",
+        message="An internal error occurred.",
+    )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
+    app.add_exception_handler(RunAgenticError, _handle_domain_error)
+    app.add_exception_handler(Exception, _handle_unexpected_error)

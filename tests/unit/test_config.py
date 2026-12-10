@@ -1,0 +1,79 @@
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from run_agentic.core.config import Settings
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_defaults_are_safe() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.environment == "local"
+    assert settings.tracing_enabled is False
+    assert settings.execution_timeout_seconds == 30
+    assert settings.max_input_chars == 4000
+
+
+def test_environment_variables_use_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_AGENTIC_MAX_INPUT_CHARS", "10")
+    monkeypatch.setenv("RUN_AGENTIC_LOG_LEVEL", "debug")
+    settings = Settings(_env_file=None)
+    assert settings.max_input_chars == 10
+    assert settings.log_level == "DEBUG"
+
+
+def test_unprefixed_variables_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_INPUT_CHARS", "10")
+    assert Settings(_env_file=None).max_input_chars == 4000
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("environment", "staging"),
+        ("log_level", "LOUD"),
+        ("log_format", "xml"),
+        ("execution_timeout_seconds", 0),
+        ("execution_timeout_seconds", 601),
+        ("max_input_chars", 0),
+        ("max_input_chars", 100_001),
+    ],
+)
+def test_invalid_values_are_rejected(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})
+
+
+def test_production_rejects_debug_logging() -> None:
+    with pytest.raises(ValidationError, match="production"):
+        Settings(_env_file=None, environment="production", log_level="DEBUG")
+    assert Settings(_env_file=None, environment="local", log_level="DEBUG").log_level == "DEBUG"
+
+
+def test_docs_default_off_in_production_and_overridable() -> None:
+    assert Settings(_env_file=None, environment="production").docs_enabled is False
+    assert Settings(_env_file=None, environment="local").docs_enabled is True
+    assert Settings(_env_file=None, environment="production", docs_enabled=True).docs_enabled
+
+
+def test_external_tracing_cannot_be_enabled() -> None:
+    with pytest.raises(ValidationError, match="not supported"):
+        Settings(_env_file=None, tracing_enabled=True)
+
+
+def test_env_example_matches_settings_and_loads() -> None:
+    example = ROOT / ".env.example"
+    keys = set(re.findall(r"^(RUN_AGENTIC_\w+)=", example.read_text(), flags=re.MULTILINE))
+    expected = {f"RUN_AGENTIC_{name.upper()}" for name in Settings.model_fields}
+    assert keys == expected
+    # The example file itself must be a valid configuration.
+    assert Settings(_env_file=example).tracing_enabled is False
+
+
+def test_env_example_contains_no_secrets() -> None:
+    text = (ROOT / ".env.example").read_text()
+    # Horizontal whitespace only: an empty placeholder like "OPENAI_API_KEY=" is allowed.
+    assert not re.search(r"(?im)^\w*(api[_-]?key|secret|token|password)\w*[ \t]*=[ \t]*\S+", text)

@@ -1,0 +1,33 @@
+import os
+from collections.abc import Iterator
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from run_agentic.core.config import Settings
+from run_agentic.main import create_app
+
+
+@pytest.fixture(autouse=True)
+def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep host environment variables from leaking into tests."""
+    for name in [key for key in os.environ if key.startswith("RUN_AGENTIC_")]:
+        monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(_env_file=None, environment="test", log_format="console")
+
+
+@pytest.fixture
+def app(settings: Settings) -> FastAPI:
+    return create_app(settings)
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    # Unhandled exceptions must surface as 500 responses, as they would behind a server.
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        yield test_client

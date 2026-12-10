@@ -1,0 +1,31 @@
+.venv/
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.pyc
+
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+build/
+dist/
+*.egg-info/
+
+.idea/
+# Editors / OS
+.vscode/
+.DS_Store
+
+# Logs and coverage
+*.log
+.coverage.*
+coverage.xml
+.mypy_cache/
+
+# Secret material guards
+*.pem
+*.key

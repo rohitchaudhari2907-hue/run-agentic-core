@@ -1,0 +1,217 @@
+# RUN Agentic Solution — Master Roadmap
+
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M1 completion.
+
+Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
+
+## Milestone overview and dependencies
+
+| ID | Milestone | Repo | Depends on | Status |
+|---|---|---|---|---|
+| M1 | Core Framework Foundation | core | — | ✅ |
+| M2 | Agent Management | core | M1 | ⬜ |
+| M3 | Persistence and Execution History | core | M1 | ⬜ |
+| M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | ⬜ |
+| M5 | Prompt and Tool Management | core | M2, M3 | ⬜ |
+| M6 | Orchestration | core | M2, M3, M4, M5 | ⬜ |
+| M7 | Knowledge and Memory | core | M3, M4 | ⬜ |
+| M8 | Security and Governance | core | M3 (auth foundations start earlier, see below) | ⬜ |
+| M9 | Observability and Evaluation | core | M3, M4, M6 | ⬜ |
+| M10 | Deployment, Versioning and SDK | core | M2, M3, M5, M6 | ⬜ |
+| S1–S6 | RUN Agentic Studio | studio | matching core APIs (see Studio) | ⬜ |
+| A1–A3 | Sample and Business Agents | agents | M2, M4, M5, M6 | ⬜ |
+
+Sequencing notes: M8 authentication/tenant context should be introduced before any multi-user deployment and before M10 publishing; tenant identity is added to `ExecutionContext` at that point. Execution limits (timeout) exist from M1; turn/recursion limits arrive with M4/M6. Studio work starts only after the matching APIs are stable.
+
+---
+
+## M1 — Core Framework Foundation ✅
+**Acceptance:** see [docs/specifications/001-core-foundation.md](specifications/001-core-foundation.md).
+
+- ✅ `src/run_agentic` layout, `pyproject.toml`, `uv.lock`, Ruff, pytest, coverage
+- ✅ FastAPI app factory, lifespan, Swagger/OpenAPI
+- ✅ `pydantic-settings` configuration, `.env.example`
+- ✅ Structured logging, correlation IDs (core part of *Monitoring: structured application logging, correlation IDs*)
+- ✅ Global exception handling, standard error envelope
+- ✅ Agent definition/input/result contracts, `ExecutionContext`
+- ✅ Provider-independent async `AgentRuntime` port; **Mock runtime** (part of *LLM Management*)
+- ✅ Execution timeout enforcement (part of *Security: execution limits*)
+- ✅ `GET /api/v1/health` (liveness), `POST /api/v1/agents/mock/execute`
+- ✅ README (Windows), architecture overview, ADRs 0001–0006
+
+## M2 — Agent Management (core)
+**Acceptance:** agents can be registered, created from configuration or Python classes, versioned and executed by ID through the existing runtime port; structured input/output schemas are validated; invalid configurations are rejected; unit and API tests pass.
+
+- ⬜ Agent Registry
+- ⬜ Agent Factory and dynamic agent creation
+- ⬜ Agent configuration (configuration-driven agents)
+- ⬜ Custom Python agents
+- ⬜ Supervisor agents
+- ⬜ Specialist sub-agents
+- ⬜ Agent versioning
+- ⬜ Structured input and output schemas
+- ⬜ Agent lifecycle management
+
+## M3 — Persistence and Execution History (core)
+**Acceptance:** PostgreSQL 17 schema managed by Alembic migrations; repositories behind application ports; execution records persisted and queryable; readiness endpoint checks the database; tests run against a real PostgreSQL instance.
+
+- ⬜ PostgreSQL 17, SQLAlchemy 2 (async), Alembic migrations
+- ⬜ Persistent registry storage for M2 entities
+- ⬜ Execution history
+- ⬜ Health readiness endpoint (database check)
+- ⬜ Environment-specific configuration for databases
+
+## M4 — LLM Gateway and Providers (core)
+**Acceptance:** one provider-independent gateway serves mock and at least one live provider; routing and fallback are configuration-driven; token usage and cost are recorded per execution; budgets and max-turn/recursion limits are enforced. Live provider tests are opt-in and require explicit billing approval.
+
+- ⬜ Provider-independent LLM Gateway
+- ⬜ OpenAI integration (OpenAI Agents SDK / Responses API)
+- ⬜ Anthropic integration
+- ⬜ Extensible AWS Bedrock integration
+- ⬜ Model configuration
+- ⬜ Model routing
+- ⬜ Model fallback policies
+- ⬜ Token usage tracking
+- ⬜ Execution budgets
+- ⬜ Cost management
+- ⬜ Maximum turns and recursion limits
+
+## M5 — Prompt and Tool Management (core)
+**Acceptance:** prompts and tools are registered, versioned and referenced by agents; tool arguments and outputs are validated; tool permissions and allowlists are enforced; MCP and REST tools work against test servers.
+
+- ⬜ Prompt Registry; system prompts; user prompt templates; prompt variables
+- ⬜ Prompt versioning; published prompt versions; prompt testing
+- ⬜ Tool Registry
+- ⬜ Python function tools
+- ⬜ REST API tools
+- ⬜ MCP server integrations
+- ⬜ Tool input and output validation
+- ⬜ Tool permissions
+- ⬜ Tool execution policies
+- ⬜ Treatment of tool output as untrusted content
+
+## M6 — Orchestration (core)
+**Acceptance:** workflows combining sequential, parallel and conditional steps, handoffs and nested workflows run under shared context with timeouts and retries; interrupted runs resume from checkpoints; idempotency keys prevent duplicate side effects. LangGraph is evaluated at the start of this milestone (ADR) and adopted only if justified.
+
+- ⬜ Supervisor-based orchestration
+- ⬜ Sequential execution
+- ⬜ Parallel execution
+- ⬜ Conditional execution
+- ⬜ Agent handoffs
+- ⬜ Nested workflows
+- ⬜ Shared execution context (extends `ExecutionContext`: parent/child, shared state)
+- ⬜ State management
+- ⬜ Checkpointing and resume
+- ⬜ Timeout and retry policies
+- ⬜ Failure recovery
+- ⬜ Idempotency
+- ⬜ Compensation and reconciliation
+- ⬜ Separation of deterministic workflows from LLM-driven decisions
+
+## M7 — Knowledge and Memory (core)
+**Acceptance:** documents can be ingested, embedded and searched; retrieval is authorization-filtered; agents can use conversation and execution memory; RAG answers cite sources in tests.
+
+- ⬜ Conversation memory
+- ⬜ Execution memory
+- ⬜ Knowledge base integration
+- ⬜ Document ingestion
+- ⬜ Embeddings
+- ⬜ Vector search
+- ⬜ RAG
+- ⬜ Retrieval authorization
+
+## M8 — Security and Governance (core)
+**Acceptance:** all non-public endpoints require authentication; role-based and tenant-scoped authorization is enforced and tested; secrets come from a secret manager or environment, never code; sensitive actions require approval; audit log records security-relevant events.
+
+- ⬜ Authentication
+- ⬜ Role-based authorization
+- ⬜ Tenant isolation
+- ⬜ Secret management
+- ⬜ Input and output validation (extended beyond M1 request validation)
+- ⬜ Prompt injection protection
+- ⬜ Tool allowlists
+- ⬜ Human-in-the-loop approval
+- ⬜ Audit logging
+- ⬜ Rate limiting
+- ⬜ Data privacy and retention
+- ⬜ Execution limits (turns, recursion, budgets, timeouts — consolidated)
+
+## M9 — Observability and Evaluation (core)
+**Acceptance:** each execution has a persisted trace of agent and tool steps with token and cost data; metrics and error monitoring are exposed; evaluation suites run against agent versions and detect regressions. External telemetry export is opt-in, reviewed and approved.
+
+- ⬜ Execution history views (API)
+- ⬜ Agent execution traces
+- ⬜ Tool execution traces
+- ⬜ Token and cost monitoring
+- ⬜ Performance metrics
+- ⬜ Error monitoring
+- ⬜ OpenTelemetry integration (opt-in)
+- ⬜ Agent evaluations
+- ⬜ Regression testing
+
+## M10 — Deployment, Versioning and SDK (core)
+**Acceptance:** published agent and workflow versions are immutable; activation and rollback work per environment with history; the SDK installs from a wheel and runs an agent end to end; CI (GitHub Actions) runs lint, tests and a Docker build.
+
+- ⬜ Immutable published agent versions
+- ⬜ Workflow versioning
+- ⬜ Environment-specific configuration
+- ⬜ Publishing and activation
+- ⬜ Configuration rollback
+- ⬜ Deployment history
+- ⬜ Reusable Python SDK
+- ⬜ Agent plugin mechanism
+- ⬜ Docker packaging
+- ⬜ GitHub Actions CI
+
+## Production-readiness gate (core) — mandatory before any external deployment
+No instance may be reachable from outside localhost until every item below is ✅. Items are owned by the milestone shown but tracked here so none is lost. The M1 service is a localhost development foundation only: it has **no authentication, no authorization, no rate limiting and no request-body size limit**.
+
+| Requirement | Owner | Status |
+|---|---|---|
+| Request-body size limits (application and reverse proxy) | M8 (interim: proxy limit) | ⬜ |
+| Authentication | M8 | ⬜ |
+| Role-based authorization | M8 | ⬜ |
+| Tenant isolation | M8 | ⬜ |
+| Rate limiting | M8 | ⬜ |
+| Secret management (no secrets in env files or logs; rotation) | M8 | ⬜ |
+| Agent execution security: tool allowlists, execution sandboxing, turn/recursion/budget limits, prompt-injection protection, human approval for sensitive actions | M5, M6, M8 | ⬜ |
+| Production-safe logging: ✅ no bodies/prompts/outputs logged; ✅ DEBUG rejected in production; ⬜ log redaction filter, retention and access policy | M1 (partial), M8, M9 | 🟨 |
+| Production-safe configuration: ✅ docs off by default and DEBUG rejected in production, ✅ tracing cannot be enabled; ⬜ startup config audit | M1 (partial), M10 | 🟨 |
+| Durable checkpointing (persisted, resumable, tested under failure) | M6 (LangGraph evaluation) | ⬜ |
+| Agent evaluation and regression testing in CI | M9, M10 | ⬜ |
+| Wheel packaging verification (build wheel, install in clean env, run smoke test) | M10 | ⬜ |
+| Docker deployment (non-root image, healthcheck, pinned base image) | M10 | ⬜ |
+| CI/CD (GitHub Actions: lock check, ruff, pytest+coverage, build, deploy) | M10 | ⬜ |
+| Dependency vulnerability scanning (for example `pip-audit` / `uv audit`, Dependabot) in CI | M10 | ⬜ |
+| Backup and recovery (PostgreSQL backups, restore drills, RPO/RTO) | M3 (design), M10 | ⬜ |
+| TLS termination and trusted-proxy configuration | M10 | ⬜ |
+
+## RUN Agentic Studio (studio — Angular, TypeScript, Angular Material)
+Starts after M3 for read-only screens; each screen requires its core API. No work starts until M1 is accepted.
+
+| ID | Capabilities | Needs | Status |
+|---|---|---|---|
+| S1 | Application shell, Dashboard, Administration and settings | M3, M8 | ⬜ |
+| S2 | Agent Registry, Agent Builder, Supervisor and sub-agent configuration | M2, M3 | ⬜ |
+| S3 | Prompt Registry, Tool Registry, LLM Provider configuration | M4, M5 | ⬜ |
+| S4 | Visual Workflow Builder, Agent Playground | M6 | ⬜ |
+| S5 | Execution monitoring, Human approvals, Usage and cost dashboard | M8, M9 | ⬜ |
+| S6 | Knowledge management, Deployment management | M7, M10 | ⬜ |
+
+**Acceptance (all Studio milestones):** feature works against the real core API, has component and end-to-end tests, and respects authorization.
+
+## Sample and business agents (agents)
+
+| ID | Scope | Needs | Status |
+|---|---|---|---|
+| A1 | Sample agents and demonstration workflows using the mock runtime | M2 | ⬜ |
+| A2 | Reusable business agents (RAG, tools, supervisors) | M4–M7 | ⬜ |
+| A3 | Evaluation datasets for the agents above | M9 | ⬜ |
+
+## Capability coverage check (CLAUDE.md §6)
+
+Agent Management → M2 · Orchestration → M6 · LLM Management → M1 (mock), M4 · Prompt Management → M5 · Tool Management → M5 · Knowledge and Memory → M7 · Deployment and Versioning → M10 · Monitoring and Evaluation → M1 (logging, correlation IDs), M9 · Security → M1 (validation, execution timeout), M8 · RUN Agentic Studio → S1–S6.
+
+## Technology decisions pending
+
+LangGraph adoption (M6) · vector store choice (M7) · authentication provider (M8) · tracing backend (M9). Each requires an ADR before implementation.
