@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 from run_agentic.core.config import Settings
 from run_agentic.core.context import get_correlation_id
+from run_agentic.core.redaction import Redactor
 
 _HANDLER_NAME = "run_agentic"
 _STANDARD_ATTRS = frozenset(
@@ -66,6 +67,19 @@ class ConsoleFormatter(logging.Formatter):
         return f"{line} {extras}".rstrip() if extras else line
 
 
+class RedactingFormatter(logging.Formatter):
+    """Wraps a formatter and masks configured secrets in the final text (messages, extras and
+    exception tracebacks alike)."""
+
+    def __init__(self, inner: logging.Formatter, redactor: Redactor) -> None:
+        super().__init__()
+        self._inner = inner
+        self._redactor = redactor
+
+    def format(self, record: logging.LogRecord) -> str:
+        return self._redactor.apply(self._inner.format(record))
+
+
 def configure_logging(settings: Settings) -> None:
     """Configure root logging. Safe to call repeatedly (replaces its own handler)."""
     root = logging.getLogger()
@@ -75,7 +89,11 @@ def configure_logging(settings: Settings) -> None:
     handler = logging.StreamHandler(sys.stdout)
     handler.set_name(_HANDLER_NAME)
     handler.addFilter(CorrelationIdFilter())
-    handler.setFormatter(JsonFormatter() if settings.log_format == "json" else ConsoleFormatter())
+    formatter: logging.Formatter = (
+        JsonFormatter() if settings.log_format == "json" else ConsoleFormatter()
+    )
+    redactor = Redactor(settings.secret_values())
+    handler.setFormatter(RedactingFormatter(formatter, redactor) if redactor else formatter)
     root.addHandler(handler)
     root.setLevel(settings.log_level)
 

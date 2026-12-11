@@ -1,6 +1,6 @@
 # RUN Agentic Solution — Master Roadmap
 
-Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M2 completion (release v0.2.0).
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M3 completion (release v0.3.0).
 
 Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
 
@@ -10,7 +10,7 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 |---|---|---|---|---|
 | M1 | Core Framework Foundation | core | — | ✅ |
 | M2 | Agent Management | core | M1 | ✅ |
-| M3 | Persistence and Execution History | core | M1 | ⬜ |
+| M3 | Persistence and Execution History | core | M1 | ✅ (test-database scope) |
 | M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | ⬜ |
 | M5 | Prompt and Tool Management | core | M2, M3 | ⬜ |
 | M6 | Orchestration | core | M2, M3, M4, M5 | ⬜ |
@@ -56,14 +56,17 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 - ✅ Request-body size limit on the ASGI stream (application level; see production gate)
 - ✅ ADRs 0007–0011, specification 002
 
-## M3 — Persistence and Execution History (core)
+## M3 — Persistence and Execution History (core) ✅ (released as v0.3.0)
+**Specification:** [003-postgresql-persistence.md](specifications/003-postgresql-persistence.md) (accepted, v0.3.0). **Release scope:** verified on PostgreSQL 17 using `run_agentic_test`. Backup creation and archive inspection passed; a restore rehearsal and deployment to the development database `run_agentic_db` are outstanding operator steps (tracked below). **Progress:** Phases 0–7 done: dependencies, bootstrap, settings and redaction, the Windows event-loop spike (verified against the test database), execution history with in-memory adapters (Phase 2, memory-backed tests) and the SQLAlchemy models plus Alembic migration `0001` (Phase 3) and `PostgresAgentRepository` passing the unchanged M2 repository contract plus the search/sort/paging contract (Phase 4), and `PostgresExecutionHistoryRepository` passing the shared history contract with real-database race, reconciliation and reopen tests (Phase 5); Phases 3–5 are verified on the disposable PostgreSQL test database. Phase 6 wiring: the application selects PostgreSQL storage, verifies connectivity, role privileges and schema revision `0001` at startup, serves readiness, and runs from the selector-loop launcher (verified with a live server process against `run_agentic_test`); Phase 7: the 18-step demonstration (PowerShell script and automated test, both 18/18), the acceptance review (all 13 criteria met on the test database; outstanding operator items: migrating `run_agentic_db` and rehearsing a restore), ADRs 0012–0015 and operating docs are done. **Not yet demonstrated:** restoring a backup into a separate database. The release (version number, merge, tag `v0.3.0`) is done.
+
 **Acceptance:** PostgreSQL 17 schema managed by Alembic migrations; repositories behind application ports; execution records persisted and queryable; readiness endpoint checks the database; tests run against a real PostgreSQL instance.
 
-- ⬜ PostgreSQL 17, SQLAlchemy 2 (async), Alembic migrations
-- ⬜ Persistent registry storage for M2 entities
-- ⬜ Execution history
-- ⬜ Health readiness endpoint (database check)
-- ⬜ Environment-specific configuration for databases
+- ✅ PostgreSQL 17, SQLAlchemy 2 (async), Alembic migrations (migration 0001 verified on the test database)
+- ✅ Persistent registry storage for M2 entities (verified end to end through the application on the PostgreSQL test database)
+- ✅ Execution history (recorded, queried and reconciled through the live application on the test database)
+- ✅ Health readiness endpoint (database and schema check verified, including outage and recovery)
+- ✅ Environment-specific configuration for databases (settings, validation, redaction and PostgreSQL startup verified)
+- ⬜ Operator follow-ups: apply migration `0001` to `run_agentic_db` (after an owner-role backup) and rehearse a restore into a separate database
 
 ## M4 — LLM Gateway and Providers (core)
 **Acceptance:** one provider-independent gateway serves mock and at least one live provider; routing and fallback are configuration-driven; token usage and cost are recorded per execution; budgets and max-turn/recursion limits are enforced. Live provider tests are opt-in and require explicit billing approval.
@@ -174,7 +177,7 @@ No instance may be reachable from outside localhost until every item below is �
 |---|---|---|
 | Request-body size limits (application and reverse proxy) | M2 (application ✅), M8 (reverse proxy) | 🟨 |
 | Strong execution isolation: CPU-bound schema validation and trusted Python handlers run in-process and cannot be force-interrupted; needs process-level isolation with hard CPU/memory/time limits (M2 only bounds concurrency: worker-pool slots are held until work really ends) | M8, M10 | ⬜ |
-| Persistent, multi-process-safe agent registry (the M2 in-memory repository is single-process and lost on restart) | M3 | ⬜ |
+| Persistent, multi-process-safe agent registry (PostgreSQL repository with row locks and revision checks; verified on the test database, development-database deployment outstanding) | M3 | ✅ |
 | Authentication | M8 | ⬜ |
 | Role-based authorization | M8 | ⬜ |
 | Tenant isolation | M8 | ⬜ |
@@ -190,7 +193,7 @@ No instance may be reachable from outside localhost until every item below is �
 | Docker deployment (non-root image, healthcheck, pinned base image) | M10 | ⬜ |
 | CI/CD (GitHub Actions: lock check, ruff, pytest+coverage, build, deploy) | M10 | ⬜ |
 | Dependency vulnerability scanning (for example `pip-audit` / `uv audit`, Dependabot) in CI | M10 | ⬜ |
-| Backup and recovery (PostgreSQL backups, restore drills, RPO/RTO) | M3 (design), M10 | ⬜ |
+| Backup and recovery (PostgreSQL backups, restore drills, RPO/RTO): ✅ backup creation and archive inspection verified; ⬜ restore rehearsal, RPO/RTO | M3 (design), M10 | 🟨 |
 | TLS termination and trusted-proxy configuration | M10 | ⬜ |
 
 ## RUN Agentic Studio (studio — Angular, TypeScript, Angular Material)

@@ -5,20 +5,92 @@ variables (for example ``OPENAI_API_KEY``) are intentionally *not* modelled here
 are introduced, with secret handling, in the milestone that adds the vendor integration.
 """
 
-from typing import Literal, Self
+import re
+from pathlib import Path
+from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# --- shared database value types (M3) -------------------------------------------------------
 
-class Settings(BaseSettings):
-    """Validated, immutable-by-convention application settings."""
+DB_IDENTIFIER_PATTERN: Final = r"^[a-z_][a-z0-9_]{0,62}$"
+_DB_IDENTIFIER: Final = re.compile(DB_IDENTIFIER_PATTERN)
+SUPERUSER_ROLE_NAME: Final = "postgres"
+
+DbIdentifier = Annotated[str, StringConstraints(pattern=DB_IDENTIFIER_PATTERN)]
+DbHost = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,255}$")]
+SslMode = Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
+
+VERIFYING_SSL_MODES: Final = frozenset({"verify-ca", "verify-full"})
+
+
+def _reject_superuser_name(value: str | None) -> str | None:
+    if value is not None and value == SUPERUSER_ROLE_NAME:
+        msg = "The PostgreSQL superuser role must never be used by the application."
+        raise ValueError(msg)
+    return value
+
+
+def _check_ssl_root_certificate(variable: str, sslmode: str, sslrootcert: Path | None) -> None:
+    if sslrootcert is None:
+        return
+    if sslmode not in VERIFYING_SSL_MODES:
+        msg = f"{variable} requires sslmode verify-ca or verify-full."
+        raise ValueError(msg)
+    if not sslrootcert.is_file():
+        msg = f"{variable} must point to an existing certificate file."
+        raise ValueError(msg)
+
+
+def _without_input(error: ValidationError) -> ValidationError:
+    """Rebuild ``error`` with every submitted input value removed.
+
+    Pydantic keeps the raw input (for a cross-field rule: the whole settings dict, including the
+    database password) in ``ValidationError.errors()``. Settings errors may end up in startup
+    logs or tracebacks, so they are re-raised without inputs; messages and locations stay intact.
+    """
+    details: list[dict[str, Any]] = []
+    for item in error.errors(include_url=False):
+        detail: dict[str, Any] = {"type": item["type"], "loc": item["loc"], "input": None}
+        if "ctx" in item:
+            detail["ctx"] = item["ctx"]
+        details.append(detail)
+    return ValidationError.from_exception_data(error.title, details, hide_input=True)  # type: ignore[arg-type]
+
+
+class _SecretSafeSettings(BaseSettings):
+    """Base for settings classes that hold secrets: validation errors never carry input values."""
+
+    def __init__(self, **values: Any) -> None:
+        try:
+            super().__init__(**values)
+        except ValidationError as error:
+            raise _without_input(error) from None
+
+
+class Settings(_SecretSafeSettings):
+    """Validated, immutable-by-convention application settings.
+
+    Blank environment values are treated as unset (so ``.env.example`` can list every key), and
+    validation errors never echo input values (``hide_input_in_errors``): a failing cross-field
+    rule would otherwise print the whole input, including the database password.
+    """
 
     model_config = SettingsConfigDict(
         env_prefix="RUN_AGENTIC_",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,
     )
 
     environment: Literal["local", "test", "production"] = "local"
@@ -64,10 +136,96 @@ class Settings(BaseSettings):
         description="Worker threads for large schema validations (slots held until work ends).",
     )
 
+    # --- M3 persistence ---------------------------------------------------------------------
+    repository_backend: Literal["memory", "postgresql"] = Field(
+        default="memory",
+        description="Where agents and execution history live. Never falls back silently.",
+    )
+    database_host: DbHost = "127.0.0.1"
+    database_port: int = Field(default=5432, ge=1, le=65535)
+    database_name: DbIdentifier | None = None
+    database_user: DbIdentifier | None = None
+    database_password: SecretStr | None = Field(
+        default=None, description="Runtime role password. Never logged, dumped or returned."
+    )
+    database_sslmode: SslMode = "prefer"
+    database_sslrootcert: Path | None = None
+    database_pool_size: int = Field(default=5, ge=1, le=50)
+    database_max_overflow: int = Field(default=5, ge=0, le=50)
+    database_pool_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    database_connect_timeout_seconds: int = Field(default=5, ge=2, le=60)
+    database_pool_recycle_seconds: int = Field(default=1800, ge=60, le=86_400)
+    database_pool_pre_ping: bool = True
+    database_statement_timeout_ms: int = Field(default=5000, ge=100, le=600_000)
+    database_lock_timeout_ms: int = Field(default=2000, ge=50, le=600_000)
+    database_idle_in_transaction_timeout_ms: int = Field(default=10_000, ge=100, le=3_600_000)
+    readiness_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    execution_history_write_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    execution_recovery_grace_seconds: int = Field(default=300, ge=0, le=86_400)
+    memory_execution_history_limit: int = Field(default=1000, ge=1, le=100_000)
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _normalise_log_level(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("database_user")
+    @classmethod
+    def _application_never_uses_the_superuser(cls, value: str | None) -> str | None:
+        return _reject_superuser_name(value)
+
+    @model_validator(mode="after")
+    def _validate_database_timeout_hierarchy(self) -> Self:
+        # Consistency rules that hold in every mode, so a typo cannot hide until PostgreSQL is used.
+        if self.database_lock_timeout_ms >= self.database_statement_timeout_ms:
+            msg = "RUN_AGENTIC_DATABASE_LOCK_TIMEOUT_MS must be below the statement timeout."
+            raise ValueError(msg)
+        if self.database_idle_in_transaction_timeout_ms < self.database_statement_timeout_ms:
+            msg = (
+                "RUN_AGENTIC_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS must not be below the "
+                "statement timeout."
+            )
+            raise ValueError(msg)
+        if self.readiness_timeout_seconds > self.database_connect_timeout_seconds + 1:
+            msg = (
+                "RUN_AGENTIC_READINESS_TIMEOUT_SECONDS must not exceed the connect timeout "
+                "plus one second."
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_postgresql_mode(self) -> Self:
+        if self.repository_backend != "postgresql":
+            return self  # memory mode needs no database settings and ignores any that are set
+        password = self.database_password.get_secret_value() if self.database_password else ""
+        missing = [
+            f"RUN_AGENTIC_{name.upper()}"
+            for name, present in (
+                ("database_name", self.database_name),
+                ("database_user", self.database_user),
+                ("database_password", password),
+            )
+            if not present
+        ]
+        if missing:
+            msg = (
+                f"{', '.join(missing)} must be set when RUN_AGENTIC_REPOSITORY_BACKEND="
+                "postgresql (there is no fallback to in-memory storage)."
+            )
+            raise ValueError(msg)
+        _check_ssl_root_certificate(
+            "RUN_AGENTIC_DATABASE_SSLROOTCERT", self.database_sslmode, self.database_sslrootcert
+        )
+        if self.environment == "production" and self.database_sslmode != "verify-full":
+            msg = "RUN_AGENTIC_DATABASE_SSLMODE must be verify-full when environment is production."
+            raise ValueError(msg)
+        return self
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Plain secret values that must be masked in logs. Never log or return the result."""
+        secrets = [self.database_password] if self.database_password else []
+        return tuple(s.get_secret_value() for s in secrets if s.get_secret_value())
 
     @model_validator(mode="after")
     def _reject_external_tracing(self) -> Self:
@@ -82,6 +240,76 @@ class Settings(BaseSettings):
         if self.environment == "production" and self.log_level == "DEBUG":
             msg = "RUN_AGENTIC_LOG_LEVEL=DEBUG is not allowed when environment is production."
             raise ValueError(msg)
+        if self.environment == "production" and self.repository_backend == "memory":
+            # D12: production data must be durable and shared between processes.
+            msg = (
+                "RUN_AGENTIC_REPOSITORY_BACKEND must be postgresql when environment is "
+                "production (the in-memory repository is not durable)."
+            )
+            raise ValueError(msg)
         if self.docs_enabled is None:
             self.docs_enabled = self.environment != "production"
         return self
+
+
+class MigrationSettings(_SecretSafeSettings):
+    """Credentials and connection details for Alembic (``alembic upgrade`` and friends).
+
+    Deliberately separate from :class:`Settings`: migrations log in as the migration role from
+    ``.env.migrations`` (or real environment variables) and then ``SET ROLE`` to the owner role
+    that owns the schema. The running application never loads this class, so it never holds DDL
+    credentials, and Alembic never needs the runtime ``.env``.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="RUN_AGENTIC_MIGRATION_",
+        env_file=".env.migrations",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,
+    )
+
+    database_host: DbHost = "127.0.0.1"
+    database_port: int = Field(default=5432, ge=1, le=65535)
+    database_name: DbIdentifier = "run_agentic_db"
+    database_sslmode: SslMode = "prefer"
+    database_sslrootcert: Path | None = None
+    database_user: DbIdentifier = Field(description="Login role used by Alembic.")
+    database_password: SecretStr = Field(description="Password of the migration login role.")
+    owner_role: DbIdentifier = Field(
+        default="run_agentic_owner", description="NOLOGIN role that owns run_core objects."
+    )
+    app_role: DbIdentifier = Field(
+        default="run_agentic_app", description="Runtime role that receives explicit table grants."
+    )
+
+    @field_validator("database_user", "owner_role", "app_role")
+    @classmethod
+    def _never_the_superuser(cls, value: str) -> str:
+        reject = _reject_superuser_name(value)
+        assert reject is not None  # noqa: S101 - narrowing: a str stays a str
+        return reject
+
+    @model_validator(mode="after")
+    def _roles_are_distinct_and_tls_is_consistent(self) -> Self:
+        roles = (self.database_user, self.owner_role, self.app_role)
+        if len(set(roles)) != len(roles):
+            msg = (
+                "The migration login role, the owner role and the runtime role must be three "
+                "different roles."
+            )
+            raise ValueError(msg)
+        _check_ssl_root_certificate(
+            "RUN_AGENTIC_MIGRATION_DATABASE_SSLROOTCERT",
+            self.database_sslmode,
+            self.database_sslrootcert,
+        )
+        if not self.database_password.get_secret_value():
+            msg = "RUN_AGENTIC_MIGRATION_DATABASE_PASSWORD must not be empty."
+            raise ValueError(msg)
+        return self
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Plain secret values that must be masked in logs. Never log or return the result."""
+        return (self.database_password.get_secret_value(),)

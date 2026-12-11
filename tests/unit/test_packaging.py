@@ -47,7 +47,7 @@ def test_pytest_is_scoped_to_the_official_tests_directory() -> None:
     assert "test_openai.py" in ruff_excludes
 
 
-def test_ai_vendor_and_database_dependencies_are_not_runtime_dependencies() -> None:
+def test_runtime_dependencies_are_the_approved_set_and_exclude_ai_vendors() -> None:
     import tomllib
 
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -55,6 +55,7 @@ def test_ai_vendor_and_database_dependencies_are_not_runtime_dependencies() -> N
         re.split(r"[<>=!~ \[]", dependency, maxsplit=1)[0].lower()
         for dependency in config["project"]["dependencies"]
     }
+    # M3 added exactly the persistence stack approved in the M3 plan (ADR-0012).
     assert names == {
         "fastapi",
         "uvicorn",
@@ -62,7 +63,22 @@ def test_ai_vendor_and_database_dependencies_are_not_runtime_dependencies() -> N
         "pydantic-settings",
         "jsonschema",
         "referencing",
+        "sqlalchemy",
+        "psycopg",
+        "alembic",
     }
+
+
+def test_memory_mode_never_imports_database_libraries() -> None:
+    """Memory mode must run without DB drivers loaded: no import-time connections or engines."""
+    code = (
+        "import sys, json; from run_agentic.core.config import Settings; "
+        "from run_agentic.main import create_app; "
+        "create_app(Settings(_env_file=None, environment='test')); "
+        "print(json.dumps(sorted(m for m in sys.modules "
+        "if m.split('.')[0] in {'sqlalchemy', 'psycopg', 'psycopg_binary', 'alembic', 'asyncpg'})))"
+    )
+    assert json.loads(_isolated_python(code)) == []
 
 
 def test_framework_release_version_has_a_single_source_and_is_consistent() -> None:
@@ -81,7 +97,7 @@ def test_framework_release_version_has_a_single_source_and_is_consistent() -> No
     assert "version" in pyproject["project"]["dynamic"]
     assert pyproject["tool"]["hatch"]["version"]["path"] == "src/run_agentic/__init__.py"
 
-    assert __version__ == "0.2.0"  # update together with the release tag
+    assert __version__ == "0.3.0"  # update together with the release tag
     assert version("run-agentic-core") == __version__
     app = create_app(Settings(_env_file=None, environment="test"))
     assert app.version == __version__

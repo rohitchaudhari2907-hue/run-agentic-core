@@ -5,6 +5,14 @@ runtime through the factory -> run it through the M1 :class:`ExecuteAgentUseCase
 output. A single deadline, measured from the start of the request and tightened by the version's
 own timeout, covers every stage.
 
+Execution history (M3): when a history repository is supplied, a RUNNING record is written in its
+own short transaction *before* the runtime starts (fail closed: if that write fails the runtime
+never runs and the caller gets a 503) and the terminal state is written in another short
+transaction afterwards. No transaction or lock is held while the agent runs. A failed *terminal*
+write never changes the result the caller receives: the record stays RUNNING and stale-run
+reconciliation later marks it INTERRUPTED (outcome unknown). The terminal write is shielded from
+caller cancellation and bounded by its own timeout. Raw inputs and outputs are never recorded.
+
 Limitations (ADR-0009): ``asyncio`` timeouts cancel at ``await`` points only. Schema validation is
 synchronous CPU work and trusted Python handlers run in-process, so neither can be forcibly
 interrupted. Validation of large workloads is offloaded to a bounded worker pool
@@ -16,18 +24,24 @@ validation work budget bound this exposure; they do not eliminate it.
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.execute_agent import AgentExecutionReport, ExecuteAgentUseCase
 from run_agentic.application.limits import PayloadLimits
-from run_agentic.application.ports import AgentRepository, CompiledSchema, SchemaValidator
+from run_agentic.application.ports import (
+    AgentRepository,
+    CompiledSchema,
+    ExecutionHistoryRepository,
+    SchemaValidator,
+)
 from run_agentic.application.schema_cache import CompiledSchemaCache, SchemaKind
 from run_agentic.application.validation_executor import ValidationExecutor
-from run_agentic.domain.agent_registry import Agent, AgentVersion
-from run_agentic.domain.agents import AgentInput, ExecutionContext
+from run_agentic.domain.agent_registry import Agent, AgentVersion, utc_now
+from run_agentic.domain.agents import AgentInput, ExecutionContext, TokenUsage
 from run_agentic.domain.errors import (
     AgentExecutionError,
     AgentInputInvalidError,
@@ -35,6 +49,17 @@ from run_agentic.domain.errors import (
     AgentTimeoutError,
     ErrorIssue,
     PayloadTooLargeError,
+    PersistenceUnavailableError,
+    RunAgenticError,
+)
+from run_agentic.domain.executions import (
+    ERROR_CANCELLED,
+    ERROR_FAILED,
+    ERROR_TIMED_OUT,
+    ExecutionOutcome,
+    ExecutionRecord,
+    ExecutionRecordStatus,
+    normalise_error_code,
 )
 from run_agentic.domain.json_types import (
     JsonLimits,
@@ -73,7 +98,14 @@ class ExecuteRegisteredAgentUseCase:
         payload_limits: PayloadLimits | None = None,
         cache: CompiledSchemaCache | None = None,
         validation_executor: ValidationExecutor | None = None,
+        history: ExecutionHistoryRepository | None = None,
+        history_write_timeout_seconds: float = 2.0,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
+        self._history = history
+        self._history_write_timeout = history_write_timeout_seconds
+        self._clock = clock
+        self._pending: set[asyncio.Task[None]] = set()  # strong refs to in-flight terminal writes
         self._repository = repository
         self._factory = factory
         self._schema_validator = schema_validator
@@ -108,6 +140,7 @@ class ExecuteRegisteredAgentUseCase:
             "agent_id": str(agent.agent_id),
             "agent_version": version.number,
         }
+        record = await self._record_start(agent, version, context, started)
         deadline = asyncio.timeout(context.remaining_seconds())
         try:
             async with deadline:
@@ -115,14 +148,150 @@ class ExecuteRegisteredAgentUseCase:
         except TimeoutError as exc:
             if deadline.expired():
                 logger.warning("registered agent execution timed out", extra=log_fields)
+                await self._finish(
+                    record, started, ExecutionRecordStatus.TIMED_OUT, ERROR_TIMED_OUT, log_fields
+                )
                 raise AgentTimeoutError from None
+            await self._finish(
+                record, started, ExecutionRecordStatus.FAILED, ERROR_FAILED, log_fields
+            )
             raise AgentExecutionError from exc
+        except asyncio.CancelledError:
+            await self._finish(
+                record, started, ExecutionRecordStatus.CANCELLED, ERROR_CANCELLED, log_fields
+            )
+            raise
+        except RunAgenticError as exc:
+            status = (
+                ExecutionRecordStatus.TIMED_OUT
+                if isinstance(exc, AgentTimeoutError)
+                else ExecutionRecordStatus.FAILED
+            )
+            await self._finish(record, started, status, normalise_error_code(exc.code), log_fields)
+            raise
+        except Exception:
+            await self._finish(
+                record, started, ExecutionRecordStatus.FAILED, ERROR_FAILED, log_fields
+            )
+            raise
         duration_ms = (time.monotonic() - started) * 1000
+        usage = report.result.usage
+        await self._finish(
+            record,
+            started,
+            ExecutionRecordStatus.COMPLETED,
+            None,
+            log_fields,
+            usage=TokenUsage(usage.input_tokens, usage.output_tokens),
+        )
         logger.info(
             "registered agent execution completed",
             extra={**log_fields, "duration_ms": round(duration_ms, 3)},
         )
         return RegisteredExecutionReport(agent, version, report, output, duration_ms)
+
+    # --- execution history ---------------------------------------------------------------------
+
+    async def _record_start(
+        self, agent: Agent, version: AgentVersion, context: ExecutionContext, started: float
+    ) -> ExecutionRecord | None:
+        """Write the RUNNING record before the runtime starts. Fails closed."""
+        if self._history is None:
+            return None
+        now = self._clock()
+        record = ExecutionRecord(
+            execution_id=UUID(context.execution_id),
+            correlation_id=context.correlation_id,
+            agent_id=agent.agent_id,
+            agent_key=agent.key,
+            version_id=version.version_id,
+            version_number=version.number,
+            runtime_type=agent.runtime_type,
+            status=ExecutionRecordStatus.RUNNING,
+            started_at=now,
+            deadline_at=now + timedelta(seconds=context.remaining_seconds()),
+        )
+        try:
+            async with asyncio.timeout(self._history_write_timeout):
+                await self._history.record_started(record)
+        except asyncio.CancelledError:
+            # The write may or may not have landed; the compare-and-swap is a no-op if it did not.
+            await self._finish(
+                record, started, ExecutionRecordStatus.CANCELLED, ERROR_CANCELLED, {}
+            )
+            raise
+        except RunAgenticError:
+            raise  # already sanitised (capacity, unavailable, id conflict ...)
+        except Exception as exc:
+            logger.error(
+                "execution start could not be recorded; the agent was not started",
+                extra={
+                    "execution_id": context.execution_id,
+                    "correlation_id": context.correlation_id,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            raise PersistenceUnavailableError from None
+        return record
+
+    async def _finish(
+        self,
+        record: ExecutionRecord | None,
+        started: float,
+        status: ExecutionRecordStatus,
+        error_code: str | None,
+        log_fields: Mapping[str, object],
+        *,
+        usage: TokenUsage | None = None,
+    ) -> None:
+        """Write the terminal state in its own short, shielded and bounded operation.
+
+        Never raises (except ``CancelledError`` if the caller is cancelled again while waiting):
+        the result or error the caller already has must not be replaced by a bookkeeping failure.
+        """
+        if self._history is None or record is None:
+            return
+        outcome = ExecutionOutcome(
+            status=status,
+            completed_at=self._clock(),
+            duration_ms=round((time.monotonic() - started) * 1000, 3),
+            usage=usage,
+            error_code=error_code,
+        )
+        task = asyncio.get_running_loop().create_task(
+            self._write_terminal(record, outcome, log_fields)
+        )
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
+        await asyncio.shield(task)
+
+    async def _write_terminal(
+        self, record: ExecutionRecord, outcome: ExecutionOutcome, log_fields: Mapping[str, object]
+    ) -> None:
+        assert self._history is not None  # noqa: S101 - guarded by _finish
+        fields = {
+            "execution_id": str(record.execution_id),
+            "correlation_id": record.correlation_id,
+            "recorded_status": outcome.status.value,
+        }
+        try:
+            async with asyncio.timeout(self._history_write_timeout):
+                recorded = await self._history.record_finished(record.execution_id, outcome)
+        except Exception as exc:
+            # The record stays RUNNING; reconciliation will mark it INTERRUPTED (outcome unknown).
+            logger.warning(
+                "execution outcome could not be recorded",
+                extra={**fields, "error_type": type(exc).__name__},
+            )
+            return
+        if not recorded:
+            logger.warning("execution record was not in the running state", extra=fields)
+
+    async def drain(self, timeout_seconds: float = 5.0) -> None:
+        """Wait (bounded) for in-flight terminal writes, e.g. at application shutdown."""
+        pending = list(self._pending)
+        if pending:
+            await asyncio.wait(pending, timeout=timeout_seconds)
 
     async def _run(
         self,

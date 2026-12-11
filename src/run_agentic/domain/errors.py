@@ -146,6 +146,65 @@ class VersionNotExecutableError(RunAgenticError):
     default_message = "Only published versions can be executed."
 
 
+# --- persistence and execution history (M3) --------------------------------------------
+#
+# Three outcomes of a failed write are kept strictly apart (specification 003, section 2):
+#   * VersionConflictError       - the caller's revision is stale; nothing was applied.
+#   * TransactionAbortedError    - the database aborted the transaction (deadlock, serialization
+#                                  failure); it was rolled back, nothing was applied; retry is safe.
+#   * CommitOutcomeUnknownError  - the connection was lost while committing; the change may or may
+#                                  not have been applied. Reload before retrying.
+
+
+class PersistenceError(RunAgenticError):
+    """An unexpected persistence failure. Details are never exposed to clients."""
+
+    code = "PERSISTENCE_ERROR"
+    default_message = "A persistence error occurred."
+
+
+class PersistenceUnavailableError(PersistenceError):
+    """The data store (or its capacity) is temporarily unavailable; nothing was applied."""
+
+    code = "PERSISTENCE_UNAVAILABLE"
+    default_message = "The data store is temporarily unavailable."
+
+
+class TransactionAbortedError(PersistenceError):
+    code = "TRANSACTION_ABORTED"
+    default_message = "The operation was aborted and rolled back; nothing was applied. Retry it."
+
+
+class CommitOutcomeUnknownError(PersistenceError):
+    code = "COMMIT_OUTCOME_UNKNOWN"
+    default_message = (
+        "The outcome of the operation is unknown; it may or may not have been applied. "
+        "Reload the resource before retrying."
+    )
+
+
+class ExecutionHistoryCapacityError(PersistenceUnavailableError):
+    """Every slot of the bounded in-memory history is held by a running execution."""
+
+    code = "EXECUTION_HISTORY_FULL"
+    default_message = "The execution history is full of running executions; try again later."
+
+
+class ExecutionNotFoundError(RunAgenticError):
+    code = "EXECUTION_NOT_FOUND"
+    default_message = "The execution was not found."
+
+
+class ExecutionIdConflictError(PersistenceError):
+    code = "EXECUTION_ID_CONFLICT"
+    default_message = "An execution record with this identifier already exists."
+
+
+class ServiceNotReadyError(RunAgenticError):
+    code = "NOT_READY"
+    default_message = "The service is not ready."
+
+
 # --- startup / programming errors -------------------------------------------------------
 
 
@@ -157,3 +216,17 @@ class RegistryFrozenError(RunAgenticError):
 class DuplicateRegistrationError(RunAgenticError):
     code = "DUPLICATE_REGISTRATION"
     default_message = "A registration with this key already exists."
+
+
+class StartupFailedError(RunAgenticError):
+    """The service refused to start. ``reason`` is a fixed vocabulary code (never a driver
+    message, host, user or credential): ``DATABASE_UNAVAILABLE``, ``DATABASE_AUTH_FAILED``,
+    ``DATABASE_SCHEMA_MISSING``, ``DATABASE_SCHEMA_INCOMPATIBLE`` or
+    ``DATABASE_ROLE_TOO_PRIVILEGED``. There is no fallback to memory and no automatic migration."""
+
+    code = "STARTUP_FAILED"
+    default_message = "The service could not start."
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"The service could not start: {reason}.")
+        self.reason = reason

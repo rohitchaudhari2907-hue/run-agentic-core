@@ -291,26 +291,32 @@ OpenAI API billing is intentionally deferred until the first live LLM integratio
 
 Use mock runtimes during initial development.
 
+Dependency management: uv (uv.lock is committed). uv is installed under the user's Python Scripts directory and may not be on PATH.
+
+PostgreSQL databases:
+
+- run_agentic_db: development database. Never run destructive operations or tests against it.
+- run_agentic_test: disposable integration-test database, identified by the name suffix _test and a marker comment.
+
+Database roles (created by scripts/db/bootstrap.sql, see docs/database/setup.md):
+
+- run_agentic_owner: NOLOGIN owner of the database, schema run_core and tables.
+- run_agentic_migrator: login role used only by Alembic; reaches the owner through SET ROLE.
+- run_agentic_app: login role used by the running application; DML only, never a superuser.
+- The integration-test database uses the separate run_agentic_test_* roles.
+
+Credential rules:
+
+- Credentials live only in the untracked files .env, .env.migrations and .env.test, or in real environment variables.
+- Never read, print, log, echo or request the contents of these files or any database password. Never put passwords in URLs, scripts or chat.
+- Never use the postgres superuser from the application, Alembic or tests. It is used only by the administrator for the one-time bootstrap.
+- Destructive test operations require the connected database name, the expected test role and the disposable marker to agree together.
+- Migrations are applied only by explicit commands, never on application startup. Take a backup as the owner role before migrating the development database.
+
 ## 12. Current Milestone
 
-Day 1: Core Framework Foundation.
+The master roadmap is docs/ROADMAP.md. It lists every milestone, its dependencies and its verified status. Treat it as the source of truth for what is complete.
 
-Implement only the approved foundation scope:
+The active milestone is M3 (PostgreSQL Persistence and Execution History), developed on the branch feature/m3-postgresql-persistence. Its specification is docs/specifications/003-postgresql-persistence.md. Setup instructions are in docs/database/setup.md.
 
-- Python project structure
-- Dependency management
-- FastAPI application
-- Application configuration
-- Structured logging
-- Global exception handling
-- Base agent contracts
-- Agent runtime interface
-- Mock agent runtime
-- Health-check API
-- Mock execution API
-- Automated tests
-- Initial documentation
-
-Do not implement the entire framework in a single task.
-
-Do not start database integration or frontend development until the current milestone has been verified.
+Do not start work that belongs to a later milestone, frontend development or live LLM integration until the active milestone is implemented and verified (section 7).

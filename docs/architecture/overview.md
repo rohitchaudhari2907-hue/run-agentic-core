@@ -51,7 +51,7 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
         │ build_container: InMemoryAgentRepository, JsonSchemaValidatorAdapter,
         │                  frozen PythonHandlerRegistry, AgentFactory(mock, python, …)
         ▼
- /agents… ──▶ AgentRegistryService ──▶ AgentRepository (port) ──▶ in-memory adapter (M3: PostgreSQL)
+ /agents… ──▶ AgentRegistryService ──▶ AgentRepository (port) ──▶ in-memory adapter or PostgreSQL adapter (M3)
  /agents/{id}/execute ──▶ ExecuteRegisteredAgentUseCase
         resolve one immutable version snapshot ─▶ freeze + validate input ─▶ AgentFactory.create_runtime
         ─▶ M1 ExecuteAgentUseCase (timeout, errors, cancellation) ─▶ validate output

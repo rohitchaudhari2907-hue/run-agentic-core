@@ -15,6 +15,9 @@ dependencies = [
     "pydantic-settings>=2.16,<3",
     "jsonschema>=4.26,<5",
     "referencing>=0.37,<1",
+    "sqlalchemy[asyncio]>=2.0,<3",
+    "psycopg[binary]>=3.2,<4",
+    "alembic>=1.14,<2",
 ]
 
 [dependency-groups]
@@ -51,14 +54,19 @@ known-third-party = ["support", "agent_repository_contract"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
+"tests/integration/**" = ["S608", "E501"]  # literal SQL fixtures and data tables
+"tests/contract/agent_search_contract.py" = ["E501", "RUF001", "RUF059"]  # curated Unicode and wide tables
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "tests/contract"]
 addopts = "-ra --strict-markers --ignore=test_openai.py"
 norecursedirs = [".venv", "node_modules", ".git", "*.egg-info"]
+markers = [
+    "postgres: needs the disposable PostgreSQL test database (skipped unless configured; --require-postgres fails instead)",
+]
 
 [tool.coverage.run]
 source = ["run_agentic"]
