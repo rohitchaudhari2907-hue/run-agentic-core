@@ -1,0 +1,75 @@
+"""Execution history use cases: queries and stale-run reconciliation."""
+
+import logging
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+from run_agentic.application.ports import ExecutionHistoryRepository
+from run_agentic.domain.agent_registry import Page
+from run_agentic.domain.errors import ExecutionNotFoundError
+from run_agentic.domain.executions import ExecutionQuery, ExecutionRecord
+
+logger = logging.getLogger(__name__)
+
+
+class ExecutionHistoryService:
+    """Read-only access to execution history."""
+
+    def __init__(self, history: ExecutionHistoryRepository) -> None:
+        self._history = history
+
+    async def list(self, query: ExecutionQuery) -> Page[ExecutionRecord]:
+        return await self._history.list(query)
+
+    async def get(self, execution_id: UUID) -> ExecutionRecord:
+        record = await self._history.get(execution_id)
+        if record is None:
+            raise ExecutionNotFoundError
+        return record
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationReport:
+    """``stale`` records were found; ``reconciled`` were marked INTERRUPTED (0 on a dry run)."""
+
+    stale: int
+    reconciled: int
+    dry_run: bool
+    grace_seconds: float
+
+
+class ReconcileStaleExecutionsUseCase:
+    """Marks executions that stayed RUNNING past deadline plus grace as INTERRUPTED.
+
+    INTERRUPTED means **the outcome is unknown** - the process may have crashed, or the terminal
+    write may have failed after the agent finished. The agent is never replayed and no result is
+    invented. The operation is repeatable and safe to run concurrently from several processes. It
+    runs automatically at application startup and can also be invoked by an operator at any time
+    (``python -m run_agentic reconcile-executions``); there is no background scheduler.
+    """
+
+    def __init__(
+        self, history: ExecutionHistoryRepository, *, default_grace_seconds: float
+    ) -> None:
+        self._history = history
+        self._default_grace = default_grace_seconds
+
+    async def run(
+        self, *, dry_run: bool = False, grace_seconds: float | None = None
+    ) -> ReconciliationReport:
+        grace = self._default_grace if grace_seconds is None else grace_seconds
+        if grace < 0:
+            msg = "grace_seconds must not be negative."
+            raise ValueError(msg)
+        window = timedelta(seconds=grace)
+        if dry_run:
+            stale = await self._history.count_stale(window)
+            return ReconciliationReport(stale, 0, True, grace)
+        reconciled = await self._history.reconcile_stale(window)
+        if reconciled:
+            logger.warning(
+                "stale executions marked interrupted (outcome unknown)",
+                extra={"count": reconciled, "grace_seconds": grace},
+            )
+        return ReconciliationReport(reconciled, reconciled, False, grace)

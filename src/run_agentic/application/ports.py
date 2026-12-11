@@ -1,7 +1,8 @@
 """Ports (interfaces) that infrastructure adapters implement."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from run_agentic.domain.agent_registry import (
 )
 from run_agentic.domain.agents import AgentDefinition, AgentInput, AgentResult, ExecutionContext
 from run_agentic.domain.errors import ErrorIssue
+from run_agentic.domain.executions import ExecutionOutcome, ExecutionQuery, ExecutionRecord
 from run_agentic.domain.json_types import JsonObject, JsonValue
 
 
@@ -157,3 +159,56 @@ class AgentRepository(Protocol):
         Raises ``AgentNotFoundError``, ``AgentVersionNotFoundError``, ``AgentNotExecutableError``
         or ``VersionNotExecutableError`` (see ``select_executable_version``).
         """
+
+
+# --- M3: execution history and readiness ports ---------------------------------------------
+
+
+class ExecutionHistoryRepository(Protocol):
+    """Persistence port for execution records (history, not checkpointing).
+
+    Writes are short, independent operations: the caller never holds a transaction or lock while
+    an agent runs. ``record_started`` and ``record_finished`` are separate calls; the terminal
+    write is a compare-and-swap on ``status = running``.
+
+    Errors: adapters raise ``PersistenceError`` subclasses (``PersistenceUnavailableError``,
+    ``TransactionAbortedError``, ``CommitOutcomeUnknownError``, ``ExecutionHistoryCapacityError``)
+    and ``ExecutionIdConflictError``; they never leak driver details.
+    """
+
+    async def record_started(self, record: ExecutionRecord) -> None:
+        """Store a new RUNNING record. Fails if the ID exists or capacity is exhausted."""
+
+    async def record_finished(self, execution_id: UUID, outcome: ExecutionOutcome) -> bool:
+        """RUNNING -> terminal (compare-and-swap). ``False`` if missing or already terminal."""
+
+    async def get(self, execution_id: UUID) -> ExecutionRecord | None: ...
+
+    async def list(self, query: ExecutionQuery) -> Page[ExecutionRecord]:
+        """Newest first. Items and ``total`` come from one consistent snapshot, so an empty page
+        beyond the end still reports the true total."""
+
+    async def count_stale(self, grace: timedelta) -> int:
+        """RUNNING records whose deadline plus ``grace`` has passed (read-only)."""
+
+    async def reconcile_stale(self, grace: timedelta) -> int:
+        """Mark stale RUNNING records INTERRUPTED (outcome unknown) and return how many.
+
+        One conditional, idempotent, repeatable operation that is safe to run from several
+        processes at once. It never re-runs an agent and never fabricates a result.
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class ReadinessReport:
+    """Result of a readiness probe: ``checks`` maps a check name to a fixed-vocabulary status
+    (``ok``, ``not_applicable``, ``unavailable``, ``timeout``, ``schema_incompatible`` ...)."""
+
+    ready: bool
+    checks: Mapping[str, str]
+
+
+class ReadinessProbe(Protocol):
+    """Verifies that the selected repository backend is usable. Must not expose internals."""
+
+    async def check(self) -> ReadinessReport: ...

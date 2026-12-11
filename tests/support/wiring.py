@@ -14,6 +14,7 @@ from run_agentic.application.agent_registry import (
 )
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.limits import PayloadLimits, SchemaLimits
+from run_agentic.application.ports import AgentRepository
 from run_agentic.application.python_handlers import build_frozen_registry
 from run_agentic.domain.agent_registry import AgentRole
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
@@ -70,7 +71,7 @@ def mock_command(key: str = "mock-agent", **kwargs: Any) -> RegisterAgentCommand
 
 @dataclass
 class Stack:
-    repository: InMemoryAgentRepository
+    repository: AgentRepository
     factory: AgentFactory
     registry: AgentRegistryService
     executor: ExecuteRegisteredAgentUseCase
@@ -88,7 +89,9 @@ def build_stack(
     schema_limits: SchemaLimits | None = None,
     default_timeout: float = 5.0,
     handlers: dict[str, Any] | None = None,
-    repository: InMemoryAgentRepository | None = None,
+    repository: AgentRepository | None = None,
+    history: Any = None,
+    history_write_timeout_seconds: float = 2.0,
 ) -> Stack:
     repository = repository or InMemoryAgentRepository()
     validator = JsonSchemaValidatorAdapter(schema_limits)
@@ -105,5 +108,7 @@ def build_stack(
         validator,
         default_timeout_seconds=default_timeout,
         payload_limits=payload_limits,
+        history=history,
+        history_write_timeout_seconds=history_write_timeout_seconds,
     )
     return Stack(repository, factory, registry, executor)

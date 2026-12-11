@@ -9,7 +9,9 @@ from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.agent_registry import AgentRegistryService
 from run_agentic.application.execute_agent import ExecuteAgentUseCase
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
+from run_agentic.application.execution_history import ExecutionHistoryService
 from run_agentic.application.ports import AgentRuntime
+from run_agentic.application.readiness import ReadinessService
 from run_agentic.core.config import Settings
 from run_agentic.domain.agents import AgentDefinition
 from run_agentic.infrastructure.mock_runtime import MOCK_AGENT_DEFINITION, MockAgentRuntime
@@ -68,3 +70,20 @@ def get_agent_factory(container: ContainerDep) -> AgentFactory:
 RegistryServiceDep = Annotated[AgentRegistryService, Depends(get_registry_service)]
 RegisteredExecutorDep = Annotated[ExecuteRegisteredAgentUseCase, Depends(get_registered_executor)]
 AgentFactoryDep = Annotated[AgentFactory, Depends(get_agent_factory)]
+
+
+# --- M3 execution history and readiness -------------------------------------------------------
+
+
+def get_execution_history_service(container: ContainerDep) -> ExecutionHistoryService:
+    return container.history
+
+
+def get_readiness_service(container: ContainerDep) -> ReadinessService:
+    return container.readiness
+
+
+ExecutionHistoryServiceDep = Annotated[
+    ExecutionHistoryService, Depends(get_execution_history_service)
+]
+ReadinessServiceDep = Annotated[ReadinessService, Depends(get_readiness_service)]

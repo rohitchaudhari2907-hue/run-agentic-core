@@ -9,6 +9,16 @@ from run_agentic.core.config import Settings
 from run_agentic.main import create_app
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--require-postgres",
+        action="store_true",
+        default=False,
+        help="Fail (instead of skipping) PostgreSQL integration tests when the disposable test "
+        "database is not configured or not reachable.",
+    )
+
+
 @pytest.fixture(autouse=True)
 def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep host environment variables from leaking into tests."""

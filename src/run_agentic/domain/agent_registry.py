@@ -86,11 +86,36 @@ def _config_error(
     return InvalidAgentConfigurationError(details=[ErrorIssue(loc=loc, msg=msg, type=kind)])
 
 
+def fold_for_search(text: str) -> str:
+    """The single definition of case-insensitive matching: ``str.casefold()``.
+
+    Search compares folded text with a folded needle. The PostgreSQL adapter stores the folded
+    form of every searchable string on each write, so both adapters match identically (including
+    ``ss`` for ``ß``).
+    """
+    return text.casefold()
+
+
+def _contains_nul(value: object) -> bool:
+    """True if a string, an object key or any nested string contains U+0000."""
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, Mapping):
+        return any(_contains_nul(k) or _contains_nul(v) for k, v in value.items())
+    if isinstance(value, tuple):
+        return any(_contains_nul(v) for v in value)
+    return False
+
+
 def _freeze_field(name: str, value: object) -> JsonObject:
     try:
-        return freeze_json_object(value)
+        frozen = freeze_json_object(value)
     except JsonValueError as exc:
         raise _config_error((name,), exc.reason, f"json_{exc.kind}") from None
+    if _contains_nul(frozen):
+        # PostgreSQL text and jsonb cannot store U+0000; both adapters reject it identically.
+        raise _config_error((name,), "Must not contain the NUL character (U+0000).", "value_error")
+    return frozen
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +165,11 @@ class AgentConfig:
                 ("description",),
                 f"Must be at most {MAX_DESCRIPTION_LENGTH} characters.",
                 "string_length",
+            )
+        if "\x00" in name or "\x00" in self.description:
+            field_name = "display_name" if "\x00" in name else "description"
+            raise _config_error(
+                (field_name,), "Must not contain the NUL character (U+0000).", "value_error"
             )
         object.__setattr__(self, "display_name", name)
         for field_name in ("input_schema", "output_schema", "runtime_config"):
@@ -351,7 +381,7 @@ def query_summaries(summaries: Iterable[AgentSummary], query: AgentQuery) -> Pag
 
     ``text`` is a case-insensitive substring match over key, display name and description.
     """
-    needle = query.text.casefold() if query.text else None
+    needle = fold_for_search(query.text) if query.text else None
 
     def matches(item: AgentSummary) -> bool:
         return (
@@ -361,9 +391,9 @@ def query_summaries(summaries: Iterable[AgentSummary], query: AgentQuery) -> Pag
             and (query.key is None or item.agent.key == query.key)
             and (
                 needle is None
-                or needle in item.agent.key.casefold()
-                or needle in item.display_name.casefold()
-                or needle in item.description.casefold()
+                or needle in fold_for_search(item.agent.key)
+                or needle in fold_for_search(item.display_name)
+                or needle in fold_for_search(item.description)
             )
         )
 

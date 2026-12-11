@@ -1,6 +1,6 @@
 # ADR-0008: AgentRepository port, atomicity and concurrency
 
-Status: Accepted (M2)
+Status: Accepted (M2). Implemented for PostgreSQL in M3: see ADR-0012 and ADR-0013.
 
 ## Context
 M2 stores agents in memory; M3 moves them to PostgreSQL without changing use cases. Lifecycle changes race with each other (publish vs. update, archive vs. create).

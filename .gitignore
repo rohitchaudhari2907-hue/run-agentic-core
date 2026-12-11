@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+!.env.migrations.example
+!.env.test.example
 
 __pycache__/
 *.pyc
@@ -29,3 +31,7 @@ coverage.xml
 # Secret material guards
 *.pem
 *.key
+
+# Local database backups (contain data; never commit)
+backups/
+*.dump

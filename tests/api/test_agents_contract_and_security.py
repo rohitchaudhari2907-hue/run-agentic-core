@@ -32,6 +32,13 @@ APPROVED_OPERATIONS = {
     ("POST", "/api/v1/agents/{agent_id}/execute"),  # dynamic execution
     ("GET", "/api/v1/runtimes"),  # runtime discovery
 }
+# M3 (specification 003): read-only execution history and readiness. The M1/M2 set above is
+# untouched; these are the only operations M3 adds.
+M3_APPROVED_OPERATIONS = {
+    ("GET", "/api/v1/health/ready"),
+    ("GET", "/api/v1/executions"),
+    ("GET", "/api/v1/executions/{execution_id}"),
+}
 
 
 def settings(**overrides: Any) -> Settings:
@@ -54,9 +61,9 @@ def test_openapi_operations_match_the_approved_plan_exactly(client: TestClient) 
         for method in item
         if method in {"get", "post", "put", "patch", "delete"}
     }
-    assert operations == APPROVED_OPERATIONS
-    assert len(operations) == 14  # 12 M2 operations + 2 preserved M1 operations
-    assert len(spec["paths"]) == 11  # distinct URL paths (several carry multiple methods)
+    assert operations == APPROVED_OPERATIONS | M3_APPROVED_OPERATIONS
+    assert len(operations) == 14 + 3  # 12 M2 + 2 preserved M1 operations, plus 3 M3 operations
+    assert len(spec["paths"]) == 11 + 3  # distinct URL paths (several carry multiple methods)
 
 
 def test_error_details_are_bounded(client: TestClient) -> None:

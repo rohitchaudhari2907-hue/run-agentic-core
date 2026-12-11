@@ -77,6 +77,10 @@ class ValidationExecutor:
         self._in_flight -= 1
         self._slots.release()
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def shutdown(self) -> None:
         """Stop accepting work and cancel queued jobs. Running jobs finish on their own."""
         self._closed = True

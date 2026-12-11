@@ -33,8 +33,10 @@ Copy-Item .env.example .env
 ## Run
 
 ```powershell
-uv run uvicorn run_agentic.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log
+uv run python -m run_agentic serve --host 127.0.0.1 --port 8000
 ```
+
+`serve` is the supported launcher. It runs uvicorn on a **selector event loop**, which PostgreSQL mode needs on Windows (psycopg's async mode does not work on the default `ProactorEventLoop`; see [specification 003](docs/specifications/003-postgresql-persistence.md), decision D1). Memory mode also works with plain uvicorn (`uv run uvicorn run_agentic.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log`); for PostgreSQL with plain uvicorn add `--loop run_agentic.loops:selector_loop_factory`.
 
 The server binds to localhost only. Then open:
 
@@ -42,7 +44,22 @@ The server binds to localhost only. Then open:
 - ReDoc: <http://127.0.0.1:8000/redoc>
 - OpenAPI JSON: <http://127.0.0.1:8000/openapi.json>
 
-Add `--reload` during development. `--no-access-log` avoids duplicate lines; the app writes its own structured access log.
+### Storage backends
+
+| `RUN_AGENTIC_REPOSITORY_BACKEND` | Behaviour |
+|---|---|
+| `memory` (default) | No database and no credentials. Agents and execution history live in the process and are **lost on restart**; run exactly one worker. Rejected when `RUN_AGENTIC_ENVIRONMENT=production`. |
+| `postgresql` | Agents, versions and execution history are stored in PostgreSQL 17 (schema `run_core`). Requires the `RUN_AGENTIC_DATABASE_*` settings for the **application role** and a database migrated to revision `0001`. |
+
+In PostgreSQL mode the application never falls back to memory and never migrates. At startup it verifies, in order, that the database is reachable with valid credentials, that the runtime role is **not** over-privileged (no superuser, no CREATE on the database or schemas) and that the schema revision is exactly `0001`; only then does it reconcile stale executions and serve. A failure stops the process with one sanitised reason: `DATABASE_UNAVAILABLE`, `DATABASE_AUTH_FAILED`, `DATABASE_SCHEMA_MISSING`, `DATABASE_SCHEMA_INCOMPATIBLE` or `DATABASE_ROLE_TOO_PRIVILEGED`. Create roles and migrate explicitly: [docs/database/setup.md](docs/database/setup.md).
+
+`GET /api/v1/health` is liveness (never touches the database). `GET /api/v1/health/ready` checks the selected backend within `RUN_AGENTIC_READINESS_TIMEOUT_SECONDS` and returns the standard 503 `NOT_READY` envelope when the database is unreachable or the schema is wrong; it recovers on its own when connectivity returns.
+
+The 18-step demonstration (`powershell -ExecutionPolicy Bypass -File scripts\demo\m3_demo.ps1`, test database only) and the Windows operating guide are in [docs/database/operations.md](docs/database/operations.md).
+
+Operator command (independent of the automatic startup reconciliation): `uv run python -m run_agentic reconcile-executions [--dry-run] [--grace-seconds N]` marks executions that stayed RUNNING past their deadline plus grace as `interrupted` (the outcome is unknown; agents are never re-run).
+
+`--reload` is available with plain uvicorn during development. `--no-access-log` avoids duplicate lines; the app writes its own structured access log.
 
 ### Try the API
 
@@ -71,7 +88,7 @@ Every response carries an `X-Correlation-ID` header (a valid inbound value of 8�
 
 ### Agent management (M2)
 
-> **Registry data is stored in memory and is lost when the server stops. It also lives in a single process:** run exactly one worker (never `--workers N`, never multiple instances), otherwise each process has its own, different registry. Persistence arrives in M3.
+> **In memory mode (the default) registry data is lost when the server stops and lives in a single process:** run exactly one worker, otherwise each process has its own registry. Use `RUN_AGENTIC_REPOSITORY_BACKEND=postgresql` for durable, multi-process-safe storage (see *Storage backends*).
 
 Register, publish and run an agent with the built-in `mock` runtime (see [specification 002](docs/specifications/002-agent-management.md) for every endpoint):
 
@@ -135,7 +152,7 @@ src/run_agentic/
   api/             FastAPI routers, schemas, middleware, exception handlers, composition root
   application/     use cases and ports (AgentRuntime, AgentRepository, SchemaValidator, ...)
   domain/          pure dataclasses, lifecycle rules and errors (standard library only)
-  infrastructure/  adapters (in-memory repository, JSON Schema, mock/python runtimes)
+  infrastructure/  adapters (in-memory and PostgreSQL repositories, JSON Schema, mock/python runtimes)
   core/            settings, logging, correlation-ID context
 tests/             unit/, contract/ (repository contract suite), api/ and support/ (test-only handlers)
 docs/              ROADMAP, architecture, specifications, ADRs
@@ -145,7 +162,7 @@ Dependencies point inward only: `api → application → domain`; `infrastructur
 
 ## Versioning
 
-The **framework release version** (currently `0.2.0`) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
+The **framework release version** (currently `0.3.0`) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
 
 ## Repositories
 

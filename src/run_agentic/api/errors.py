@@ -35,7 +35,15 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.AgentArchivedError: HTTPStatus.CONFLICT,
     domain_errors.AgentNotExecutableError: HTTPStatus.CONFLICT,
     domain_errors.VersionNotExecutableError: HTTPStatus.CONFLICT,
-    # AgentOutputInvalidError, AgentExecutionError and unmapped errors fall back to 500.
+    # M3: three distinct write-failure outcomes (revision conflict above, aborted, unknown commit)
+    domain_errors.TransactionAbortedError: HTTPStatus.CONFLICT,
+    domain_errors.CommitOutcomeUnknownError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.PersistenceUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.ExecutionHistoryCapacityError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.ServiceNotReadyError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.ExecutionNotFoundError: HTTPStatus.NOT_FOUND,
+    # AgentOutputInvalidError, AgentExecutionError, PersistenceError, ExecutionIdConflictError
+    # and unmapped errors fall back to 500.
 }
 _HTTP_CODES = {
     400: "BAD_REQUEST",

@@ -6,8 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from support.production import production_settings
 
 from run_agentic import __version__
+from run_agentic.api.container import build_memory_persistence
 from run_agentic.api.dependencies import get_agent_runtime
 from run_agentic.core.config import Settings
 from run_agentic.domain.agents import AgentResult
@@ -230,8 +232,11 @@ def test_access_log_carries_correlation_id_but_not_the_body(
 
 
 def test_apps_do_not_share_settings() -> None:
+    # D12: production requires PostgreSQL settings. That backend cannot start before its adapter
+    # exists, so storage is supplied through the composition root; no database is touched.
+    production = production_settings()
     first = create_app(Settings(_env_file=None, environment="local"))
-    second = create_app(Settings(_env_file=None, environment="production"))
+    second = create_app(production, persistence=build_memory_persistence(production))
     with TestClient(first) as a, TestClient(second) as b:
         assert a.get(HEALTH).json()["environment"] == "local"
         assert b.get(HEALTH).json()["environment"] == "production"

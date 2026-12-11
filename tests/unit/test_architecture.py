@@ -28,6 +28,13 @@ THIRD_PARTY: dict[str, set[str]] = {
 FILE_THIRD_PARTY: dict[str, set[str]] = {
     "infrastructure/json_schema_validator.py": {"jsonschema", "referencing"},
 }
+# Directory-scoped exceptions (ADR-0012): only the PostgreSQL adapter package may import the ORM.
+# psycopg is never imported directly (SQLAlchemy loads the driver from the URL) and Alembic lives
+# outside the package, in ``migrations/``.
+DIRECTORY_THIRD_PARTY: dict[str, set[str]] = {
+    "infrastructure/postgres/": {"sqlalchemy"},
+}
+NEVER_IMPORTED_IN_SRC = {"psycopg", "alembic", "asyncpg"}
 # Dynamic code execution and import primitives are forbidden anywhere in the source tree.
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
 FORBIDDEN_MODULES = {"importlib", "runpy", "pkgutil"}
@@ -57,6 +64,9 @@ def test_layer_imports_respect_dependency_direction(layer: str) -> None:
             elif top not in sys.stdlib_module_names:
                 relative = path.relative_to(SRC).as_posix()
                 allowed_third_party = THIRD_PARTY[layer] | FILE_THIRD_PARTY.get(relative, set())
+                for directory, packages in DIRECTORY_THIRD_PARTY.items():
+                    if relative.startswith(directory):
+                        allowed_third_party |= packages
                 assert top in allowed_third_party, f"{path.name}: {layer} imports {module}"
 
 
@@ -65,6 +75,29 @@ def test_third_party_exceptions_are_scoped_to_existing_infrastructure_files() ->
         assert relative.startswith("infrastructure/")
         assert (SRC / relative).is_file()
         assert packages <= {"jsonschema", "referencing"}
+
+
+def test_directory_scoped_third_party_exceptions_point_at_infrastructure_packages() -> None:
+    for relative, packages in DIRECTORY_THIRD_PARTY.items():
+        assert relative.startswith("infrastructure/")
+        assert relative.endswith("/")
+        assert packages == {"sqlalchemy"}
+
+
+def test_database_libraries_stay_inside_the_postgres_adapter_package() -> None:
+    allowed_directory = SRC / "infrastructure" / "postgres"
+    for path in SRC.rglob("*.py"):
+        tops = {m.split(".")[0] for m in _imports(path)}
+        assert not tops & NEVER_IMPORTED_IN_SRC, f"{path.name} imports a forbidden DB package"
+        if "sqlalchemy" in tops:
+            assert allowed_directory in path.parents, f"{path.name} imports sqlalchemy"
+
+
+def test_domain_and_application_never_import_database_libraries() -> None:
+    for layer in ("domain", "application", "core"):
+        for path in (SRC / layer).rglob("*.py"):
+            tops = {m.split(".")[0] for m in _imports(path)}
+            assert not tops & {"sqlalchemy", "psycopg", "alembic"}, path.name
 
 
 def test_no_dynamic_code_execution_or_dynamic_imports_in_source() -> None:
