@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr, ValidationError
 from support.database_settings import IntegrationTestDatabaseSettings
+from support.env_secrets import has_credential_url, secret_field_names
 
 from run_agentic.core.config import MigrationSettings, Settings
 
@@ -335,10 +336,6 @@ def test_integration_test_example_matches_test_settings() -> None:
 
 
 EXAMPLE_FILES = [".env.example", ".env.migrations.example", ".env.test.example"]
-_SECRET_FIELD = re.compile(
-    r"(?im)^(?P<name>\w*(?:api[_-]?key|secret|token|password)\w*)[ \t]*=[ \t]*\S+"
-)
-_DSN_WITH_CREDENTIALS = re.compile(r"postgres(ql)?(\+\w+)?://\S*:\S*@")
 
 
 def check_example_has_no_secrets(path: Path) -> None:
@@ -349,10 +346,10 @@ def check_example_has_no_secrets(path: Path) -> None:
     """
     filename = path.name
     text = path.read_text(encoding="utf-8")
-    offending = sorted({m.group("name") for m in _SECRET_FIELD.finditer(text)})
+    offending = secret_field_names(text)
     if offending:
         pytest.fail(f"{filename}: secret-like variable(s) must be empty: {', '.join(offending)}")
-    if _DSN_WITH_CREDENTIALS.search(text):
+    if has_credential_url(text):
         pytest.fail(f"{filename}: contains a connection URL with credentials")
 
 

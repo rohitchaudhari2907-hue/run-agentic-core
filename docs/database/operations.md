@@ -10,7 +10,7 @@ Run every command from the repository root. `run_agentic_db` is the development 
 | Migrations (`alembic`) | `.env.migrations` or `RUN_AGENTIC_MIGRATION_*` | `run_agentic_migrator` (then `SET ROLE` owner) | `RUN_AGENTIC_MIGRATION_DATABASE_NAME` |
 | Tests and the demo | `.env.test` or `RUN_AGENTIC_TEST_DB_*` | `run_agentic_test_app` / `_migrator` | `run_agentic_test` only |
 
-The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0001`, but it cannot know whether you meant the development or the test database.
+The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0002`, but it cannot know whether you meant the development or the test database.
 
 ## Start, check, reconcile
 
@@ -25,6 +25,39 @@ uv run python -m run_agentic reconcile-executions             # mark them interr
 Startup reconciles automatically after verification (grace `RUN_AGENTIC_EXECUTION_RECOVERY_GRACE_SECONDS`, default 300 s); the command is independent of it, repeatable, and accepts `--grace-seconds`. Stop the server with Ctrl+C (Ctrl+Break when started in a separate window): it finishes its shutdown, closes the database and releases the port. On Windows the exit code after such a stop is 3 (uvicorn re-raises the signal); judge a stop by the `application stopped` log line, process exit and a released port.
 
 If startup fails, the log shows one `reason`: `DATABASE_UNAVAILABLE` (server down, wrong host/port, network), `DATABASE_AUTH_FAILED` (credentials), `DATABASE_SCHEMA_MISSING` / `DATABASE_SCHEMA_INCOMPATIBLE` (run the migration, or deploy the matching build), `DATABASE_ROLE_TOO_PRIVILEGED` (the runtime role must not be a superuser or hold CREATE rights).
+
+## Upgrading an M3 database to revision 0002 (M4)
+
+Revision `0002` adds nullable columns to `agent_executions`, widens the token CHECK and adds `agent_execution_attempts`. Existing rows are untouched and not backfilled. The v0.4 application refuses to start on `0001` (`DATABASE_SCHEMA_INCOMPATIBLE`) and v0.3 refuses `0002`, so deploy in this order:
+
+1. Stop the application. 2. Back up the database as the owner role. 3. `uv run alembic upgrade head` (explicit, migration role). 4. Start the new build; `GET /api/v1/health/ready` must report `schema: ok`.
+
+Rollback: restore the backup into a new database, then start the old build. `alembic downgrade 0001` exists but is destructive (attempt history and the usage of failed runs are lost) and is refused anywhere except a disposable `_test` database. `run_agentic_db` has **not** been migrated by this milestone work; that remains an explicit operator step.
+
+A process that died with a model call outstanding leaves an `in_flight` attempt on a `running` execution; `reconcile-executions` (also run at startup) resolves it as `outcome_unknown` and the execution as `interrupted`. Nothing is replayed.
+
+## Enabling an LLM provider (M4)
+
+1. **Install only what you enable.** `uv sync --extra openai` / `--extra anthropic` / `--extra bedrock` (combine as needed). The base install imports no vendor SDK; enabling a provider whose extra is missing fails at startup with a clear message naming the extra.
+2. **Credentials, outside the repository.** `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in the process environment or the untracked `.env`; Bedrock uses the AWS default chain (profile, SSO, role) plus an explicit `RUN_AGENTIC_LLM_BEDROCK_REGION`. A provider without credentials reports `configured: false` in the `llm` entry of `GET /api/v1/runtimes` and executions are refused (`LLM_PROVIDER_NOT_CONFIGURED`, 503) before anything is sent.
+3. **Allowlist and caps.** `RUN_AGENTIC_LLM_PROVIDERS`, `RUN_AGENTIC_LLM_ALLOWED_MODELS` (`provider:model`), `RUN_AGENTIC_LLM_MAX_ATTEMPTS`, `RUN_AGENTIC_LLM_MAX_OUTPUT_TOKENS`, optional `RUN_AGENTIC_LLM_MAX_COST_PER_EXECUTION_USD` (needs a price table).
+4. **Prices.** `RUN_AGENTIC_LLM_PRICE_TABLE_PATH` (format in the price-table module docstring and spec 004 section 4.1). Without a price a model's cost is `null`, never `0`; costs are estimates, not invoices.
+5. **Fallback** needs both routes in the published agent and `RUN_AGENTIC_LLM_FALLBACK_ENABLED=true`, and applies only after rate limit, quota exhaustion or outage. An ambiguous call (connection lost or timed out after sending) is never retried and never replaced.
+6. **Timeouts and cancellation.** When the execution deadline expires RUN cancels the call **locally** (it stops waiting and closes its connection). Whether the provider finished the work, and whether it is billed, cannot be known from this side; the attempt is recorded `outcome_unknown` with usage and cost `null`. For Amazon Bedrock this is untested against the real service (spec 004 section 8.2).
+7. **After a crash**, `reconcile-executions` (also at startup) turns a leftover `in_flight` attempt into `outcome_unknown`. Nothing is replayed.
+
+Troubleshooting: `LLM_ROUTE_NOT_ALLOWED` (409) means the provider or model left the allowlist since publishing; `LLM_BUDGET_EXCEEDED` (422) means the worst-case cost of the next attempt exceeded the cap (nothing was sent); `LLM_RATE_LIMITED` / `LLM_PROVIDER_UNAVAILABLE` (503) are upstream conditions. Messages never contain provider error bodies. Provider calls from this milestone are verified offline only.
+
+## The M4 demonstration (test database or memory)
+
+```powershell
+.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0002
+.venv\Scripts\python.exe scripts\demo\m4_demo.py --backend memory     # no database; skips the restart step
+```
+
+Part A runs the normal launcher with the offline `fake` provider; part B (needs all three extras) runs
+the real OpenAI, Anthropic and Bedrock adapters over mocked transports inside a demo host and reports the
+transport request count and fallback-call count of each flow. Nothing contacts a provider.
 
 ## The 18-step demonstration (test database only)
 

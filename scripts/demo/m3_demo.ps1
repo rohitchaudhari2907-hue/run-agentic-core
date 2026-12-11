@@ -76,7 +76,7 @@ try {
     $identity = Tool @('identity')
     Check ($identity.database.EndsWith('_test') -and $identity.disposable) 'connected database is the disposable test database'
     $migrated = Tool @('migrate')
-    Check ($migrated.revision -eq '0001') 'revision 0001'
+    Check ($migrated.revision -eq '0002') 'revision 0002'
     Step 1 'Alembic upgrade head' "database=$($identity.database) migrator=$($migrated.role) revision=$($migrated.revision)"
 
     # 2-3 - start the launcher and verify readiness
@@ -195,7 +195,7 @@ try {
     $stop2 = Tool @('stop', '--pidfile', $second.Pidfile)
     Check ($stop2.exited -and $stop2.lifecycle_completed -and $stop2.port_released -and -not $stop2.forced) 'final graceful stop'
     $final = Tool @('revision')
-    Check ($final.revision -eq '0001') 'test database ends at revision 0001'
+    Check ($final.revision -eq '0002') 'test database ends at revision 0002'
     Write-Host ("RESULT 18/18 steps passed; run_agentic_test at revision {0}; servers stopped (pids {1}, {2})" -f $final.revision, $first.Pid, $second.Pid)
     exit 0
 }

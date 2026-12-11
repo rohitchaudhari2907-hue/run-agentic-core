@@ -11,7 +11,41 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from run_agentic.api.schemas import UsageModel
+from run_agentic.api.schemas_agents import CostInfo, ModelInfo
 from run_agentic.domain.executions import ExecutionRecordStatus
+from run_agentic.domain.llm import AttemptOutcome
+
+
+class AttemptResponse(BaseModel):
+    """One model call of an LLM execution. Never contains a prompt, an input, an output, a refusal
+    text or a provider error message."""
+
+    number: int
+    provider: str
+    model: str = Field(description="Model requested by the published configuration.")
+    response_model: str | None = Field(description="Model the provider reported, when it did.")
+    dispatched: bool = Field(
+        description=(
+            "`false` only when the request certainly never left the server (for example a "
+            "pre-flight refusal). `true` means sent or possibly sent: it is never inferred to be "
+            "`false` from a missing response."
+        )
+    )
+    outcome: AttemptOutcome = Field(
+        description="`in_flight` while running; `outcome_unknown` if it was never resolved."
+    )
+    started_at: datetime
+    duration_ms: float | None = Field(description="`null` while in flight or after a crash.")
+    usage: UsageModel | None = Field(
+        description="Token counts as the provider reported them; `null` = not reported (not zero)."
+    )
+    estimated_cost: CostInfo | None = Field(
+        description=(
+            "An estimate from the server's price table; `null` when usage or price is unknown."
+        )
+    )
+    error_code: str | None
+    provider_request_id: str | None
 
 
 class ExecutionResponse(BaseModel):
@@ -31,8 +65,32 @@ class ExecutionResponse(BaseModel):
     started_at: datetime
     completed_at: datetime | None
     duration_ms: float | None
-    usage: UsageModel | None
+    usage: UsageModel | None = Field(
+        description=(
+            "Token counts. For LLM executions: the sum of what the provider reported across "
+            "attempts (a lower bound when `usage_status` is `partial`), also on failed runs; "
+            "`null` = unknown, never zero."
+        )
+    )
     error_code: str | None
+    usage_status: Literal["reported", "partial", "unknown", "none"] | None = Field(
+        default=None, description="LLM executions only; `null` for mock and Python agents."
+    )
+    model: ModelInfo | None = Field(
+        default=None,
+        description="LLM executions only: the model that produced the result or was tried last.",
+    )
+    attempt_count: int | None = None
+    cost: CostInfo | None = Field(
+        default=None, description="LLM executions only; `null` when usage or a price is unknown."
+    )
+    attempts: list[AttemptResponse] | None = Field(
+        default=None,
+        description=(
+            "Ordered attempts. Present only on `GET /executions/{id}` and only for LLM "
+            "executions; absent in list responses."
+        ),
+    )
 
 
 class ExecutionListResponse(BaseModel):

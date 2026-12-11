@@ -4,7 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from execution_history_contract import ExecutionHistoryContract
+from execution_history_contract import ExecutionAttemptContract
 from support.executions import T0, S, completed, make_record
 
 from run_agentic.application.ports import ExecutionHistoryRepository
@@ -16,7 +16,7 @@ def _clock_at(now):
     return lambda: now
 
 
-class TestInMemoryExecutionHistory(ExecutionHistoryContract):
+class TestInMemoryExecutionHistory(ExecutionAttemptContract):
     @pytest.fixture
     def history(self) -> ExecutionHistoryRepository:
         # Stale checks in the contract use dates around T0; pin "now" to T0.

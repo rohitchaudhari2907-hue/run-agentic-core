@@ -20,6 +20,20 @@ dependencies = [
     "alembic>=1.14,<2",
 ]
 
+[project.optional-dependencies]
+# The direct Responses API adapter imports `openai`. `openai-agents` is not imported by the
+# adapter; it is kept for the offline SDK-fidelity tests (decision D3) and for M5/M6.
+openai = [
+    "openai>=3.66,<4",
+    "openai-agents>=0.6,<1",
+]
+anthropic = [
+    "anthropic>=1.0,<2",
+]
+bedrock = [
+    "aiobotocore>=2.15,<4",
+]
+
 [dependency-groups]
 dev = [
     "httpx2>=2.18",
@@ -55,6 +69,7 @@ known-third-party = ["support", "agent_repository_contract"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
 "tests/integration/**" = ["S608", "E501"]  # literal SQL fixtures and data tables
+"scripts/demo/m4_demo.py" = ["E501"]  # long narration lines in a demonstration script
 "tests/contract/agent_search_contract.py" = ["E501", "RUF001", "RUF059"]  # curated Unicode and wide tables
 
 [tool.pytest.ini_options]
@@ -66,6 +81,9 @@ addopts = "-ra --strict-markers --ignore=test_openai.py"
 norecursedirs = [".venv", "node_modules", ".git", "*.egg-info"]
 markers = [
     "postgres: needs the disposable PostgreSQL test database (skipped unless configured; --require-postgres fails instead)",
+    "live_openai: LIVE, BILLED smoke test of OpenAI (needs --run-live=openai, a key, billing approval and a cost cap)",
+    "live_anthropic: LIVE, BILLED smoke test of Anthropic (needs --run-live=anthropic and the same gates)",
+    "live_bedrock: LIVE, BILLED smoke test of Amazon Bedrock (needs --run-live=bedrock and the same gates)",
 ]
 
 [tool.coverage.run]

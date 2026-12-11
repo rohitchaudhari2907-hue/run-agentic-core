@@ -14,6 +14,7 @@ from pydantic import (
     SecretStr,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -30,6 +31,14 @@ DbHost = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,255}$")]
 SslMode = Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
 
 VERIFYING_SSL_MODES: Final = frozenset({"verify-ca", "verify-full"})
+
+# --- LLM gateway value types (M4) -----------------------------------------------------------
+# Mirrors run_agentic.domain.llm.KNOWN_PROVIDERS (core may not import the domain; a unit test
+# keeps the two in sync).
+KNOWN_LLM_PROVIDERS: Final = ("fake", "openai", "anthropic", "bedrock")
+_ALLOWED_MODEL: Final = re.compile(
+    r"^[a-z][a-z0-9_-]{0,31}:(\*|[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})$"
+)
 
 
 def _reject_superuser_name(value: str | None) -> str | None:
@@ -163,6 +172,83 @@ class Settings(_SecretSafeSettings):
     execution_history_write_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
     execution_recovery_grace_seconds: int = Field(default=300, ge=0, le=86_400)
     memory_execution_history_limit: int = Field(default=1000, ge=1, le=100_000)
+
+    # --- M4 LLM gateway (operator policy; provider credentials are separate) ---------------
+    llm_providers: str = Field(
+        default="",
+        description="Comma-separated enabled LLM providers (fake, openai, anthropic, bedrock).",
+    )
+    llm_allowed_models: str = Field(
+        default="",
+        description="Comma-separated 'provider:model' allowlist; 'provider:*' allows all models.",
+    )
+    llm_fallback_enabled: bool = Field(
+        default=False, description="Operator opt-in for the fallback routes of published agents."
+    )
+    llm_max_attempts: int = Field(default=3, ge=1, le=3)
+    llm_max_output_tokens: int = Field(default=4096, ge=1, le=131_072)
+    llm_max_cost_per_execution_usd: str | None = Field(
+        default=None,
+        pattern=r"^\d{1,6}(\.\d{1,6})?$",
+        description="Hard per-execution cost cap (decimal USD string); unset = no server cap.",
+    )
+    llm_price_table_path: Path | None = Field(
+        default=None, description="JSON price table used for budgets and cost estimates."
+    )
+    llm_min_attempt_seconds: float = Field(default=1.0, ge=0, le=60)
+    llm_validation_reserve_seconds: float = Field(default=0.5, ge=0, le=30)
+    llm_retry_base_delay_seconds: float = Field(default=0.5, ge=0, le=30)
+    llm_retry_max_delay_seconds: float = Field(default=8.0, ge=0, le=120)
+    llm_bedrock_region: str | None = Field(
+        default=None,
+        pattern=r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$",
+        description="AWS region of Amazon Bedrock (for example us-east-1); required for `bedrock`.",
+    )
+
+    @field_validator("llm_providers", "llm_allowed_models")
+    @classmethod
+    def _normalise_csv(cls, value: str) -> str:
+        return ",".join(item.strip() for item in value.split(",") if item.strip())
+
+    @property
+    def enabled_llm_providers(self) -> frozenset[str]:
+        return frozenset(self.llm_providers.split(",")) if self.llm_providers else frozenset()
+
+    @property
+    def allowed_llm_models(self) -> frozenset[str]:
+        return (
+            frozenset(self.llm_allowed_models.split(","))
+            if self.llm_allowed_models
+            else frozenset()
+        )
+
+    @model_validator(mode="after")
+    def _validate_llm_settings(self) -> Self:
+        unknown = self.enabled_llm_providers - set(KNOWN_LLM_PROVIDERS)
+        if unknown:
+            msg = (
+                "RUN_AGENTIC_LLM_PROVIDERS contains an unknown provider; supported: "
+                f"{', '.join(KNOWN_LLM_PROVIDERS)}."
+            )
+            raise ValueError(msg)
+        for entry in self.allowed_llm_models:
+            if not _ALLOWED_MODEL.fullmatch(entry):
+                msg = "RUN_AGENTIC_LLM_ALLOWED_MODELS entries must look like 'provider:model'."
+                raise ValueError(msg)
+        if self.environment == "production" and "fake" in self.enabled_llm_providers:
+            msg = (
+                "The offline 'fake' LLM provider cannot be enabled when environment is production."
+            )
+            raise ValueError(msg)
+        if "bedrock" in self.enabled_llm_providers and self.llm_bedrock_region is None:
+            msg = (
+                "RUN_AGENTIC_LLM_BEDROCK_REGION must be set when `bedrock` is an enabled provider."
+            )
+            raise ValueError(msg)
+        if self.llm_retry_base_delay_seconds > self.llm_retry_max_delay_seconds:
+            msg = "RUN_AGENTIC_LLM_RETRY_BASE_DELAY_SECONDS must not exceed the maximum delay."
+            raise ValueError(msg)
+        return self
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -313,3 +399,54 @@ class MigrationSettings(_SecretSafeSettings):
     def secret_values(self) -> tuple[str, ...]:
         """Plain secret values that must be masked in logs. Never log or return the result."""
         return (self.database_password.get_secret_value(),)
+
+
+class ProviderCredentials(_SecretSafeSettings):
+    """API credentials of LLM providers (M4), kept apart from :class:`Settings`.
+
+    Read from the process environment or an untracked ``.env`` (variable ``OPENAI_API_KEY``); never
+    part of an agent configuration, an API response, a log line or PostgreSQL. Values are
+    :class:`~pydantic.SecretStr` and validation errors never echo them. A missing key is not an
+    error here: the provider simply reports itself as not configured.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,
+    )
+
+    openai_api_key: SecretStr | None = Field(
+        default=None, description="Secret for the OpenAI adapter; never logged or returned."
+    )
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, description="Secret for the Anthropic adapter; never logged or returned."
+    )
+
+    @field_validator("openai_api_key", "anthropic_api_key")
+    @classmethod
+    def _plausible_header_value(
+        cls, value: SecretStr | None, info: ValidationInfo
+    ) -> SecretStr | None:
+        if value is None:
+            return None
+        secret = value.get_secret_value().strip()
+        name = str(info.field_name).upper()
+        # The key travels in an HTTP header: no whitespace or control characters, bounded length.
+        if (
+            not secret
+            or len(secret) > 512
+            or not secret.isascii()
+            or not secret.isprintable()
+            or any(ch.isspace() for ch in secret)
+        ):
+            msg = f"{name} is not a plausible API key."
+            raise ValueError(msg)
+        return SecretStr(secret)
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Plain secret values to mask in logs. Never log or return the result."""
+        keys = [k for k in (self.openai_api_key, self.anthropic_api_key) if k is not None]
+        return tuple(k.get_secret_value() for k in keys if k.get_secret_value())

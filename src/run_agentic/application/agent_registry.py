@@ -232,6 +232,10 @@ class AgentRegistryService:
         if current.status is AgentLifecycleStatus.DRAFT:
             # The repository's compare-and-swap ensures the validated config is the one published.
             self._validate_config(snapshot.agent.runtime_type, current.config)
+            try:
+                self._factory.validate_for_publish(snapshot.agent.runtime_type, current.config)
+            except RunAgenticError as exc:
+                raise _with_prefix(exc, "runtime_config") from None
         published = await self._repository.publish_version(
             agent_id, number, expected_revision=expected_revision, now=self._clock()
         )

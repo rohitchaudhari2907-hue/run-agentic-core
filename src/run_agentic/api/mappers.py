@@ -5,14 +5,18 @@ from run_agentic.api.schemas_agents import (
     AgentConfigRequest,
     AgentConfigResponse,
     AgentResponse,
+    CostInfo,
     ExecutionConfigResponse,
+    ModelInfo,
     VersionResponse,
 )
-from run_agentic.api.schemas_executions import ExecutionResponse
+from run_agentic.api.schemas_executions import AttemptResponse, ExecutionResponse
 from run_agentic.application.agent_registry import AgentConfigInput
+from run_agentic.application.llm_config import micros_to_usd
 from run_agentic.domain.agent_registry import AgentConfig, AgentSummary, AgentVersion
 from run_agentic.domain.executions import ExecutionRecord
 from run_agentic.domain.json_types import thaw_json
+from run_agentic.domain.llm import AttemptRecord, ModelRunSummary
 
 
 def to_config_input(config: AgentConfigRequest) -> AgentConfigInput:
@@ -72,7 +76,43 @@ def to_agent_response(summary: AgentSummary) -> AgentResponse:
     )
 
 
-def to_execution_response(record: ExecutionRecord) -> ExecutionResponse:
+def to_attempt_response(attempt: AttemptRecord) -> AttemptResponse:
+    usage = attempt.usage
+    cost = (
+        CostInfo(
+            estimated_usd=micros_to_usd(attempt.estimated_cost_micros),
+            price_table=attempt.price_table_id,
+        )
+        if attempt.estimated_cost_micros is not None and attempt.price_table_id is not None
+        else None
+    )
+    return AttemptResponse(
+        number=attempt.number,
+        provider=attempt.model.provider,
+        model=attempt.model.model,
+        response_model=attempt.response_model,
+        dispatched=attempt.dispatched,
+        outcome=attempt.outcome,
+        started_at=attempt.started_at,
+        duration_ms=attempt.duration_ms,
+        usage=(
+            UsageModel(
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                total_tokens=usage.input_tokens + usage.output_tokens,
+            )
+            if usage.input_tokens is not None and usage.output_tokens is not None
+            else None
+        ),
+        estimated_cost=cost,
+        error_code=attempt.error_code,
+        provider_request_id=attempt.provider_request_id,
+    )
+
+
+def to_execution_response(
+    record: ExecutionRecord, attempts: tuple[AttemptRecord, ...] | None = None
+) -> ExecutionResponse:
     usage = record.usage
     return ExecutionResponse(
         execution_id=record.execution_id,
@@ -96,4 +136,31 @@ def to_execution_response(record: ExecutionRecord) -> ExecutionResponse:
             else None
         ),
         error_code=record.error_code,
+        attempts=None if not attempts else [to_attempt_response(a) for a in attempts],
+        **model_run_fields(record.model_run),
     )
+
+
+def model_run_fields(run: ModelRunSummary | None) -> dict[str, object]:
+    """The LLM-specific response fields (empty for mock and python agents)."""
+    if run is None:
+        return {}
+    cost = (
+        CostInfo(
+            estimated_usd=micros_to_usd(run.estimated_cost_micros),
+            price_table=run.price_table_id,
+        )
+        if run.estimated_cost_micros is not None and run.price_table_id is not None
+        else None
+    )
+    return {
+        "usage_status": run.usage_status.value,
+        "model": ModelInfo(
+            provider=run.model.provider,
+            name=run.model.model,
+            response_model=run.response_model,
+            fallback_used=run.fallback_used,
+        ),
+        "attempt_count": run.attempt_count,
+        "cost": cost,
+    }

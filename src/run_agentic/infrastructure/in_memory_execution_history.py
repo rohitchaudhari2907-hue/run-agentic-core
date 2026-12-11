@@ -35,6 +35,7 @@ from run_agentic.domain.executions import (
     ExecutionRecordStatus,
     page_of,
 )
+from run_agentic.domain.llm import AttemptOutcome, AttemptRecord, ModelRef, close_unresolved
 
 DEFAULT_CAPACITY = 1000
 DEFAULT_PRESSURE_GRACE = timedelta(seconds=300)
@@ -55,6 +56,7 @@ class InMemoryExecutionHistory:
         self._pressure_grace = pressure_grace
         self._clock = clock
         self._records: OrderedDict[UUID, ExecutionRecord] = OrderedDict()
+        self._attempts: dict[UUID, dict[int, AttemptRecord]] = {}
         self._evicted = 0
 
     # --- introspection (tests, diagnostics) -------------------------------------------------
@@ -81,6 +83,7 @@ class InMemoryExecutionHistory:
         for execution_id, record in self._records.items():
             if not record.is_running:
                 del self._records[execution_id]
+                self._attempts.pop(execution_id, None)
                 self._evicted += 1
                 return True
         return False
@@ -111,7 +114,38 @@ class InMemoryExecutionHistory:
         if record is None or not record.is_running:
             return False
         self._records[execution_id] = record.finish(outcome)  # keeps the record's position
+        stored = self._attempts.setdefault(execution_id, {})
+        for attempt in outcome.attempts:  # only the compare-and-swap winner reaches this point
+            stored[attempt.number] = attempt
+        for number, attempt in close_unresolved_items(stored):
+            stored[number] = attempt  # an announced attempt the caller did not resolve
+        if not stored:
+            del self._attempts[execution_id]
         return True
+
+    async def record_attempt_started(
+        self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
+    ) -> bool:
+        record = self._records.get(execution_id)
+        if record is None or not record.is_running:
+            return False
+        stored = self._attempts.setdefault(execution_id, {})
+        stored.setdefault(
+            number,
+            AttemptRecord(
+                number=number,
+                model=model,
+                dispatched=True,  # sent or possibly sent: never "not dispatched" by default
+                outcome=AttemptOutcome.IN_FLIGHT,
+                started_at=started_at,
+                duration_ms=None,
+            ),
+        )
+        return True
+
+    async def get_attempts(self, execution_id: UUID) -> tuple[AttemptRecord, ...]:
+        stored = self._attempts.get(execution_id, {})
+        return tuple(stored[number] for number in sorted(stored))
 
     # --- reads ------------------------------------------------------------------------------
 
@@ -131,7 +165,12 @@ class InMemoryExecutionHistory:
         now = self._clock()
         stale = self._stale_ids(grace)
         for execution_id in stale:
-            self._records[execution_id] = self._records[execution_id].interrupted(now)
+            stored = self._attempts.get(execution_id, {})
+            attempts = tuple(stored[n] for n in sorted(stored))
+            record, resolved = self._records[execution_id].interrupted(now, attempts)
+            self._records[execution_id] = record
+            if resolved:
+                self._attempts[execution_id] = {a.number: a for a in resolved}
         return len(stale)
 
     async def count_stale(self, grace: timedelta) -> int:
@@ -139,3 +178,11 @@ class InMemoryExecutionHistory:
 
     async def reconcile_stale(self, grace: timedelta) -> int:
         return self._reconcile(grace)
+
+
+def close_unresolved_items(
+    stored: dict[int, AttemptRecord],
+) -> list[tuple[int, AttemptRecord]]:
+    """Attempts still ``in_flight`` once an execution is finalised, resolved as unknown."""
+    pending = tuple(a for a in stored.values() if a.outcome is AttemptOutcome.IN_FLIGHT)
+    return [(a.number, a) for a in close_unresolved(pending, "ATTEMPT_UNRESOLVED")]

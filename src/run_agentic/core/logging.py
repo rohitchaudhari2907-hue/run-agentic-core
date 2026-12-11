@@ -7,6 +7,7 @@ pass only explicit, non-sensitive ``extra`` fields.
 import json
 import logging
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from run_agentic.core.config import Settings
@@ -80,8 +81,10 @@ class RedactingFormatter(logging.Formatter):
         return self._redactor.apply(self._inner.format(record))
 
 
-def configure_logging(settings: Settings) -> None:
-    """Configure root logging. Safe to call repeatedly (replaces its own handler)."""
+def configure_logging(settings: Settings, extra_secrets: Iterable[str] = ()) -> None:
+    """Configure root logging. Safe to call repeatedly (replaces its own handler).
+
+    ``extra_secrets`` are further values to mask (for example provider API keys)."""
     root = logging.getLogger()
     for existing in [h for h in root.handlers if h.get_name() == _HANDLER_NAME]:
         root.removeHandler(existing)
@@ -92,7 +95,7 @@ def configure_logging(settings: Settings) -> None:
     formatter: logging.Formatter = (
         JsonFormatter() if settings.log_format == "json" else ConsoleFormatter()
     )
-    redactor = Redactor(settings.secret_values())
+    redactor = Redactor((*settings.secret_values(), *extra_secrets))
     handler.setFormatter(RedactingFormatter(formatter, redactor) if redactor else formatter)
     root.addHandler(handler)
     root.setLevel(settings.log_level)

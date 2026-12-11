@@ -17,6 +17,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Fail (instead of skipping) PostgreSQL integration tests when the disposable test "
         "database is not configured or not reachable.",
     )
+    parser.addoption(
+        "--run-live",
+        action="append",
+        default=[],
+        help="Enable the opt-in LIVE smoke tests of a provider (openai, anthropic, bedrock). "
+        "They are billed; see tests/support/live.py for everything else they require.",
+    )
+    parser.addoption(
+        "--require-live",
+        action="store_true",
+        default=False,
+        help="Fail (instead of skipping) a selected live smoke test whose requirements are unmet.",
+    )
 
 
 @pytest.fixture(autouse=True)

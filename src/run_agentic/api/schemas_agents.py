@@ -145,6 +145,24 @@ class ArchiveAgentResponse(BaseModel):
     versions: list[VersionResponse]
 
 
+class ModelInfo(BaseModel):
+    """The model that produced the result (or, on failure, the last one attempted)."""
+
+    provider: str
+    name: str = Field(description="Model requested by the published configuration.")
+    response_model: str | None = Field(
+        description="Model identifier reported by the provider, when it reports one."
+    )
+    fallback_used: bool
+
+
+class CostInfo(BaseModel):
+    estimated_usd: str = Field(
+        description="Estimate from the server's price table, not an invoice."
+    )
+    price_table: str
+
+
 class AgentExecuteResponse(BaseModel):
     execution_id: str
     correlation_id: str
@@ -155,7 +173,20 @@ class AgentExecuteResponse(BaseModel):
     status: ExecutionStatus
     output: dict[str, Any]
     duration_ms: float
-    usage: dict[str, int]
+    usage: dict[str, int] | None = Field(
+        description=(
+            "Token usage. `null` only for LLM agents whose provider did not report usage: "
+            "unknown usage is never shown as zero."
+        )
+    )
+    usage_status: Literal["reported", "partial", "unknown", "none"] | None = Field(
+        default=None, description="LLM agents only: how complete `usage` is."
+    )
+    model: ModelInfo | None = Field(default=None, description="LLM agents only.")
+    attempt_count: int | None = Field(default=None, description="LLM agents only.")
+    cost: CostInfo | None = Field(
+        default=None, description="LLM agents only; `null` when usage or a price is unknown."
+    )
 
 
 class RuntimeInfo(BaseModel):

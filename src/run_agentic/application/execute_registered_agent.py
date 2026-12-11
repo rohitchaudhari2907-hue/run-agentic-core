@@ -70,6 +70,13 @@ from run_agentic.domain.json_types import (
     freeze_json_object,
     json_size_bytes,
 )
+from run_agentic.domain.llm import (
+    AttemptAnnouncer,
+    AttemptLog,
+    AttemptOutcome,
+    ModelRef,
+    ModelRunSummary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +92,8 @@ class RegisteredExecutionReport:
     report: AgentExecutionReport
     output: JsonObject
     duration_ms: float
+    model_run: ModelRunSummary | None = None
+    """M4: route, attempts, usage and estimated cost of model calls (``None`` without any)."""
 
 
 class ExecuteRegisteredAgentUseCase:
@@ -129,10 +138,12 @@ class ExecuteRegisteredAgentUseCase:
         timeout = self._default_timeout
         if version.config.execution.timeout_seconds is not None:
             timeout = min(timeout, version.config.execution.timeout_seconds)
+        attempts = AttemptLog(clock=self._clock)
         context = ExecutionContext.create(
             correlation_id=correlation_id,
             timeout_seconds=max(0.0, timeout - (time.monotonic() - started)),
             metadata={"agent_key": agent.key, "agent_version": str(version.number)},
+            attempts=attempts,
         )
         log_fields = {
             "execution_id": context.execution_id,
@@ -141,54 +152,100 @@ class ExecuteRegisteredAgentUseCase:
             "agent_version": version.number,
         }
         record = await self._record_start(agent, version, context, started)
+        attempts.set_announcer(self._announcer(record))
         deadline = asyncio.timeout(context.remaining_seconds())
         try:
             async with deadline:
                 report, output = await self._run(agent, version, raw_input, context)
         except TimeoutError as exc:
             if deadline.expired():
+                attempts.close_open(AttemptOutcome.TIMED_OUT, ERROR_TIMED_OUT)
                 logger.warning("registered agent execution timed out", extra=log_fields)
                 await self._finish(
-                    record, started, ExecutionRecordStatus.TIMED_OUT, ERROR_TIMED_OUT, log_fields
+                    record,
+                    started,
+                    ExecutionRecordStatus.TIMED_OUT,
+                    ERROR_TIMED_OUT,
+                    log_fields,
+                    attempts=attempts,
                 )
                 raise AgentTimeoutError from None
+            attempts.close_open(AttemptOutcome.OUTCOME_UNKNOWN, ERROR_FAILED)
             await self._finish(
-                record, started, ExecutionRecordStatus.FAILED, ERROR_FAILED, log_fields
+                record,
+                started,
+                ExecutionRecordStatus.FAILED,
+                ERROR_FAILED,
+                log_fields,
+                attempts=attempts,
             )
             raise AgentExecutionError from exc
         except asyncio.CancelledError:
+            attempts.close_open(AttemptOutcome.CANCELLED, ERROR_CANCELLED)
             await self._finish(
-                record, started, ExecutionRecordStatus.CANCELLED, ERROR_CANCELLED, log_fields
+                record,
+                started,
+                ExecutionRecordStatus.CANCELLED,
+                ERROR_CANCELLED,
+                log_fields,
+                attempts=attempts,
             )
             raise
         except RunAgenticError as exc:
-            status = (
-                ExecutionRecordStatus.TIMED_OUT
-                if isinstance(exc, AgentTimeoutError)
-                else ExecutionRecordStatus.FAILED
+            timed_out = isinstance(exc, AgentTimeoutError)
+            status = ExecutionRecordStatus.TIMED_OUT if timed_out else ExecutionRecordStatus.FAILED
+            if isinstance(exc, AgentOutputInvalidError):
+                # A model answer that fails RUN validation is never a successful attempt.
+                attempts.reclassify_success(AttemptOutcome.INVALID_OUTPUT, exc.code)
+            attempts.close_open(
+                AttemptOutcome.TIMED_OUT if timed_out else AttemptOutcome.OUTCOME_UNKNOWN,
+                normalise_error_code(exc.code),
             )
-            await self._finish(record, started, status, normalise_error_code(exc.code), log_fields)
+            await self._finish(
+                record,
+                started,
+                status,
+                normalise_error_code(exc.code),
+                log_fields,
+                attempts=attempts,
+            )
             raise
         except Exception:
+            attempts.close_open(AttemptOutcome.OUTCOME_UNKNOWN, ERROR_FAILED)
             await self._finish(
-                record, started, ExecutionRecordStatus.FAILED, ERROR_FAILED, log_fields
+                record,
+                started,
+                ExecutionRecordStatus.FAILED,
+                ERROR_FAILED,
+                log_fields,
+                attempts=attempts,
             )
             raise
         duration_ms = (time.monotonic() - started) * 1000
-        usage = report.result.usage
+        model_run = attempts.summary()
+        if model_run is None:
+            usage = report.result.usage
+            recorded_usage: TokenUsage | None = TokenUsage(usage.input_tokens, usage.output_tokens)
+        elif model_run.usage.known:  # unknown model usage is recorded as unknown, never as 0
+            recorded_usage = TokenUsage(
+                model_run.usage.input_tokens or 0, model_run.usage.output_tokens or 0
+            )
+        else:
+            recorded_usage = None
         await self._finish(
             record,
             started,
             ExecutionRecordStatus.COMPLETED,
             None,
             log_fields,
-            usage=TokenUsage(usage.input_tokens, usage.output_tokens),
+            usage=recorded_usage,
+            attempts=attempts,
         )
         logger.info(
             "registered agent execution completed",
             extra={**log_fields, "duration_ms": round(duration_ms, 3)},
         )
-        return RegisteredExecutionReport(agent, version, report, output, duration_ms)
+        return RegisteredExecutionReport(agent, version, report, output, duration_ms, model_run)
 
     # --- execution history ---------------------------------------------------------------------
 
@@ -234,6 +291,36 @@ class ExecuteRegisteredAgentUseCase:
             raise PersistenceUnavailableError from None
         return record
 
+    def _announcer(self, record: ExecutionRecord | None) -> AttemptAnnouncer | None:
+        """The durable "about to dispatch" write, run inside the gateway right before each
+        provider call. Fails closed: if it cannot be recorded, nothing is sent."""
+        history = self._history
+        if history is None or record is None:
+            return None
+
+        async def announce(number: int, model: ModelRef, started_at: datetime) -> None:
+            try:
+                async with asyncio.timeout(self._history_write_timeout):
+                    durable = await history.record_attempt_started(
+                        record.execution_id, number, model, started_at
+                    )
+            except RunAgenticError:
+                raise
+            except Exception as exc:  # a TimeoutError of the bounded write, or a driver failure
+                logger.error(
+                    "model attempt could not be recorded; it was not dispatched",
+                    extra={
+                        "execution_id": str(record.execution_id),
+                        "llm_attempt": number,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                raise PersistenceUnavailableError from None
+            if not durable:  # the execution is no longer running (for example reconciled)
+                raise PersistenceUnavailableError
+
+        return announce
+
     async def _finish(
         self,
         record: ExecutionRecord | None,
@@ -243,6 +330,7 @@ class ExecuteRegisteredAgentUseCase:
         log_fields: Mapping[str, object],
         *,
         usage: TokenUsage | None = None,
+        attempts: AttemptLog | None = None,
     ) -> None:
         """Write the terminal state in its own short, shielded and bounded operation.
 
@@ -251,12 +339,24 @@ class ExecuteRegisteredAgentUseCase:
         """
         if self._history is None or record is None:
             return
+        records = attempts.records() if attempts is not None else ()
+        model_run = attempts.summary() if attempts is not None and records else None
+        if (
+            model_run is not None
+        ):  # LLM execution: totals come from the attempts, unknown stays unknown
+            usage = (
+                TokenUsage(model_run.usage.input_tokens or 0, model_run.usage.output_tokens or 0)
+                if model_run.usage.known
+                else None
+            )
         outcome = ExecutionOutcome(
             status=status,
             completed_at=self._clock(),
             duration_ms=round((time.monotonic() - started) * 1000, 3),
             usage=usage,
             error_code=error_code,
+            model_run=model_run,
+            attempts=records,
         )
         task = asyncio.get_running_loop().create_task(
             self._write_terminal(record, outcome, log_fields)

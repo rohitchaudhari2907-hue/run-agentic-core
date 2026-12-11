@@ -23,6 +23,8 @@ from run_agentic.infrastructure.postgres.models import Base
 from run_agentic.infrastructure.postgres.schema_version import EXPECTED_SCHEMA_REVISION
 
 TABLES = ("agents", "agent_versions", "agent_executions")
+ATTEMPTS = "agent_execution_attempts"  # added by revision 0002
+HEAD = "0002"
 pytestmark = pytest.mark.usefixtures("schema_at_head")
 
 
@@ -37,7 +39,7 @@ def test_head_is_applied_and_recorded_in_run_core(
     owner_connection: Connection, alembic_cfg: Config
 ) -> None:
     head = ScriptDirectory.from_config(alembic_cfg).get_current_head()
-    assert head == EXPECTED_SCHEMA_REVISION == "0001"
+    assert head == EXPECTED_SCHEMA_REVISION == HEAD
     connection = owner_connection
     assert scalar(connection, "SELECT version_num FROM run_core.alembic_version") == head
     assert scalar(connection, "SELECT count(*) FROM run_core.alembic_version") == 1
@@ -48,7 +50,7 @@ def test_head_is_applied_and_recorded_in_run_core(
             text("SELECT tablename FROM pg_tables WHERE schemaname = 'run_core'")
         )
     }
-    assert tables == {*TABLES, "alembic_version"}
+    assert tables == {*TABLES, ATTEMPTS, "alembic_version"}
 
 
 def test_tables_are_owned_by_the_owner_role_not_the_login_roles(
@@ -110,8 +112,25 @@ EXPECTED_CONSTRAINTS = {
         "fk_agent_executions_exact_version", "ck_agent_executions_status",
         "ck_agent_executions_correlation_id_format", "ck_agent_executions_runtime_type_format",
         "ck_agent_executions_agent_version_positive", "ck_agent_executions_error_code_format",
-        "ck_agent_executions_terminal_state", "ck_agent_executions_tokens_only_when_completed",
+        "ck_agent_executions_terminal_state", "ck_agent_executions_tokens_not_while_running",
         "ck_agent_executions_non_negative", "ck_agent_executions_deadline_after_start",
+        "ck_agent_executions_model_run_together", "ck_agent_executions_provider_format",
+        "ck_agent_executions_model_format", "ck_agent_executions_response_model_format",
+        "ck_agent_executions_attempt_count_range", "ck_agent_executions_usage_status",
+        "ck_agent_executions_usage_status_matches_tokens", "ck_agent_executions_cost_estimate",
+        "ck_agent_executions_model_run_terminal_only",
+    },
+    "agent_execution_attempts": {
+        "pk_agent_execution_attempts", "fk_agent_execution_attempts_execution_id_agent_executions",
+        "ck_agent_execution_attempts_number_range", "ck_agent_execution_attempts_outcome",
+        "ck_agent_execution_attempts_provider_format", "ck_agent_execution_attempts_model_format",
+        "ck_agent_execution_attempts_response_model_format",
+        "ck_agent_execution_attempts_error_code_format",
+        "ck_agent_execution_attempts_request_id_format", "ck_agent_execution_attempts_tokens",
+        "ck_agent_execution_attempts_cost_estimate", "ck_agent_execution_attempts_duration",
+        "ck_agent_execution_attempts_dispatch_state", "ck_agent_execution_attempts_in_flight_shape",
+        "ck_agent_execution_attempts_resolved_shape",
+        "ck_agent_execution_attempts_error_code_matches_outcome",
     },
 }  # fmt: skip
 
@@ -274,7 +293,7 @@ def test_app_role_can_commit_and_the_owner_can_clear_the_data(
 
 
 def test_app_role_can_read_migration_metadata(app: Connection) -> None:
-    assert scalar(app, "SELECT version_num FROM run_core.alembic_version") == "0001"
+    assert scalar(app, "SELECT version_num FROM run_core.alembic_version") == HEAD
 
 
 # --- 2c. CHECK, UNIQUE and FOREIGN KEY behaviour ----------------------------------------------
@@ -411,11 +430,9 @@ def test_a_version_needs_an_existing_agent(app: Connection) -> None:
          "ck_agent_executions_terminal_state"),
         ({"status": "'failed'", "completed_at": "now()"}, "ck_agent_executions_terminal_state"),
         ({"status": "'interrupted'", "completed_at": "now()"}, "ck_agent_executions_terminal_state"),
-        ({"input_tokens": "1", "output_tokens": "1"}, "ck_agent_executions_tokens_only_when_completed"),
+        ({"input_tokens": "1", "output_tokens": "1"}, "ck_agent_executions_tokens_not_while_running"),
         ({"status": "'completed'", "completed_at": "now()", "input_tokens": "1"},
-         "ck_agent_executions_tokens_only_when_completed"),  # only one of the two counts
-        ({"status": "'failed'", "completed_at": "now()", "error_code": "'BOOM'", "input_tokens": "1",
-          "output_tokens": "1"}, "ck_agent_executions_tokens_only_when_completed"),
+         "ck_agent_executions_tokens_not_while_running"),  # only one of the two counts
         ({"status": "'completed'", "completed_at": "now()", "duration_ms": "-1"},
          "ck_agent_executions_non_negative"),
         ({"status": "'completed'", "completed_at": "now()", "input_tokens": "-1", "output_tokens": "0"},
@@ -436,6 +453,11 @@ def test_every_terminal_status_is_accepted_with_its_required_fields(seeded: Conn
     cases = [
         {"status": "'completed'", "input_tokens": "3", "output_tokens": "4", **done},
         {"status": "'completed'", **done},
+        # revision 0002: a failed or refused call can have consumed tokens
+        {"status": "'failed'", "error_code": "'LLM_REFUSED'", "input_tokens": "5",
+         "output_tokens": "1", **done},
+        {"status": "'timed_out'", "error_code": "'AGENT_TIMEOUT'", "input_tokens": "5",
+         "output_tokens": "0", **done},
         *(
             {"status": f"'{name}'", "error_code": "'SOME_CODE'", **done}
             for name in ("failed", "timed_out", "cancelled")
@@ -614,7 +636,7 @@ def test_catalog_privileges_of_the_app_role(app: Connection) -> None:
             scalar(app, "SELECT has_table_privilege(current_user, :t, :p)", t=table, p=privilege)
         )
 
-    for table in (f"run_core.{t}" for t in TABLES):
+    for table in (f"run_core.{t}" for t in (*TABLES, ATTEMPTS)):
         assert [has(table, p) for p in ("SELECT", "INSERT", "UPDATE")] == [True] * 3
         assert not any(
             has(table, p) for p in ("DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
@@ -643,6 +665,8 @@ def test_catalog_privileges_of_the_app_role(app: Connection) -> None:
         "DELETE FROM run_core.agents",
         "DELETE FROM run_core.agent_versions",
         "DELETE FROM run_core.agent_executions",
+        "DELETE FROM run_core.agent_execution_attempts",
+        "TRUNCATE run_core.agent_execution_attempts",
         "TRUNCATE run_core.agents CASCADE",
         "TRUNCATE run_core.agent_executions",
         # DDL
@@ -690,7 +714,7 @@ def test_migration_login_holds_no_ddl_or_table_rights_of_its_own(
     migrator_engine: Engine, target: MigrationTarget
 ) -> None:
     with migrator_engine.connect() as connection:
-        for table in TABLES:
+        for table in (*TABLES, ATTEMPTS):
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 assert not scalar(
                     connection,
@@ -748,5 +772,5 @@ def test_async_runtime_path_on_the_selector_loop(pg_settings: object) -> None:
 
     who, revision, denied = run_async(exercise())
     assert who == pg_settings.app_user
-    assert revision == "0001"
+    assert revision == HEAD
     assert denied == "42501"

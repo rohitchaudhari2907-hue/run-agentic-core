@@ -7,6 +7,7 @@ from fastapi import APIRouter, Path, Query, Response, status
 
 from run_agentic.api.dependencies import RegisteredExecutorDep, RegistryServiceDep
 from run_agentic.api.mappers import (
+    model_run_fields,
     to_agent_response,
     to_config_input,
     to_version_response,
@@ -272,6 +273,22 @@ async def execute_agent(
         correlation_id=get_correlation_id() or new_correlation_id(),
     )
     usage = report.report.result.usage
+    run = report.model_run
+    usage_body: dict[str, int] | None = {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "total_tokens": usage.total_tokens,
+    }
+    if run is not None:
+        usage_body = (
+            {
+                "input_tokens": run.usage.input_tokens or 0,
+                "output_tokens": run.usage.output_tokens or 0,
+                "total_tokens": (run.usage.input_tokens or 0) + (run.usage.output_tokens or 0),
+            }
+            if run.usage.known
+            else None
+        )
     return AgentExecuteResponse(
         execution_id=report.report.context.execution_id,
         correlation_id=report.report.context.correlation_id,
@@ -282,9 +299,6 @@ async def execute_agent(
         status=report.report.result.status,
         output=thaw_json(report.output),
         duration_ms=round(report.duration_ms, 3),
-        usage={
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "total_tokens": usage.total_tokens,
-        },
+        usage=usage_body,
+        **model_run_fields(run),
     )

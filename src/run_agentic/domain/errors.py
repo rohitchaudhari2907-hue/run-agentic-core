@@ -205,6 +205,97 @@ class ServiceNotReadyError(RunAgenticError):
     default_message = "The service is not ready."
 
 
+# --- LLM gateway (M4) -------------------------------------------------------------------
+#
+# Messages are fixed text. Provider error bodies, refusal text and model output are never
+# copied into an error: they may contain prompts or confidential data.
+
+
+class LlmError(RunAgenticError):
+    """Base class of model-call failures. ``code`` doubles as the attempt error code."""
+
+    code = "LLM_ERROR"
+    default_message = "The model call failed."
+
+
+class LlmRefusedError(LlmError):
+    code = "LLM_REFUSED"
+    default_message = "The model refused to produce a result for this input."
+
+
+class LlmContentFilteredError(LlmError):
+    code = "LLM_CONTENT_FILTERED"
+    default_message = "The model provider's content filter blocked the result."
+
+
+class LlmOutputIncompleteError(LlmError):
+    code = "LLM_OUTPUT_INCOMPLETE"
+    default_message = "The model output was incomplete (for example the output limit was reached)."
+
+
+class LlmProviderAuthError(LlmError):
+    code = "LLM_PROVIDER_AUTH_FAILED"
+    default_message = "The model provider rejected the server's credentials."
+
+
+class LlmProviderNotConfiguredError(LlmError):
+    code = "LLM_PROVIDER_NOT_CONFIGURED"
+    default_message = "The model provider is not configured on this server."
+
+
+class LlmRouteNotAllowedError(LlmError):
+    code = "LLM_ROUTE_NOT_ALLOWED"
+    default_message = "The configured model is not enabled or not allowed on this server."
+
+
+class LlmRateLimitedError(LlmError):
+    code = "LLM_RATE_LIMITED"
+    default_message = "The model provider is rate limiting requests; try again later."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        details: Sequence[ErrorIssue] = (),
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        super().__init__(message, details=details)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class LlmQuotaExhaustedError(LlmError):
+    code = "LLM_QUOTA_EXHAUSTED"
+    default_message = "The model provider quota is exhausted."
+
+
+class LlmProviderUnavailableError(LlmError):
+    code = "LLM_PROVIDER_UNAVAILABLE"
+    default_message = "The model provider is temporarily unavailable."
+
+
+class LlmRequestRejectedError(LlmError):
+    code = "LLM_REQUEST_REJECTED"
+    default_message = "The model provider rejected the request."
+
+
+class LlmInputTooLargeError(LlmError):
+    code = "LLM_INPUT_TOO_LARGE"
+    default_message = "The input is too large for the configured model."
+
+
+class LlmOutcomeUnknownError(LlmError):
+    code = "LLM_OUTCOME_UNKNOWN"
+    default_message = (
+        "The connection to the model provider was lost after the request was sent; "
+        "the outcome is unknown."
+    )
+
+
+class LlmBudgetExceededError(LlmError):
+    code = "LLM_BUDGET_EXCEEDED"
+    default_message = "The execution would exceed its cost budget; nothing was sent."
+
+
 # --- startup / programming errors -------------------------------------------------------
 
 

@@ -49,9 +49,9 @@ The server binds to localhost only. Then open:
 | `RUN_AGENTIC_REPOSITORY_BACKEND` | Behaviour |
 |---|---|
 | `memory` (default) | No database and no credentials. Agents and execution history live in the process and are **lost on restart**; run exactly one worker. Rejected when `RUN_AGENTIC_ENVIRONMENT=production`. |
-| `postgresql` | Agents, versions and execution history are stored in PostgreSQL 17 (schema `run_core`). Requires the `RUN_AGENTIC_DATABASE_*` settings for the **application role** and a database migrated to revision `0001`. |
+| `postgresql` | Agents, versions and execution history are stored in PostgreSQL 17 (schema `run_core`). Requires the `RUN_AGENTIC_DATABASE_*` settings for the **application role** and a database migrated to revision `0002`. |
 
-In PostgreSQL mode the application never falls back to memory and never migrates. At startup it verifies, in order, that the database is reachable with valid credentials, that the runtime role is **not** over-privileged (no superuser, no CREATE on the database or schemas) and that the schema revision is exactly `0001`; only then does it reconcile stale executions and serve. A failure stops the process with one sanitised reason: `DATABASE_UNAVAILABLE`, `DATABASE_AUTH_FAILED`, `DATABASE_SCHEMA_MISSING`, `DATABASE_SCHEMA_INCOMPATIBLE` or `DATABASE_ROLE_TOO_PRIVILEGED`. Create roles and migrate explicitly: [docs/database/setup.md](docs/database/setup.md).
+In PostgreSQL mode the application never falls back to memory and never migrates. At startup it verifies, in order, that the database is reachable with valid credentials, that the runtime role is **not** over-privileged (no superuser, no CREATE on the database or schemas) and that the schema revision is exactly `0002`; only then does it reconcile stale executions and serve. A failure stops the process with one sanitised reason: `DATABASE_UNAVAILABLE`, `DATABASE_AUTH_FAILED`, `DATABASE_SCHEMA_MISSING`, `DATABASE_SCHEMA_INCOMPATIBLE` or `DATABASE_ROLE_TOO_PRIVILEGED`. Create roles and migrate explicitly: [docs/database/setup.md](docs/database/setup.md).
 
 `GET /api/v1/health` is liveness (never touches the database). `GET /api/v1/health/ready` checks the selected backend within `RUN_AGENTIC_READINESS_TIMEOUT_SECONDS` and returns the standard 503 `NOT_READY` envelope when the database is unreachable or the schema is wrong; it recovers on its own when connectivity returns.
 
@@ -125,6 +125,40 @@ app = create_app(python_handlers={"my-handler": my_handler})  # then use runtime
 
 Schemas use a restricted JSON Schema 2020-12 subset (no `$ref`, no `pattern`); see the specification. Large validations use a bounded worker pool (`RUN_AGENTIC_MAX_CONCURRENT_VALIDATIONS`); validation and trusted handlers still cannot be force-interrupted by the timeout, which is tracked in the production-readiness gate.
 
+### LLM agents (M4)
+
+A base install (`uv sync`) contains **no vendor SDK** and needs no key: it runs the mock and Python
+runtimes and the offline `fake` LLM provider. To enable exactly one real provider, install its extra
+and configure it (all variables are in `.env.example`):
+
+| Provider | Install | Credentials | Enable |
+|---|---|---|---|
+| OpenAI (Responses API) | `uv sync --extra openai` | `OPENAI_API_KEY` | `RUN_AGENTIC_LLM_PROVIDERS=openai` |
+| Anthropic (Messages API) | `uv sync --extra anthropic` | `ANTHROPIC_API_KEY` | `RUN_AGENTIC_LLM_PROVIDERS=anthropic` |
+| Amazon Bedrock (Converse API) | `uv sync --extra bedrock` | AWS default chain (profile or role) | `RUN_AGENTIC_LLM_PROVIDERS=bedrock` and `RUN_AGENTIC_LLM_BEDROCK_REGION=<region>` |
+
+Also set `RUN_AGENTIC_LLM_ALLOWED_MODELS=<provider>:<model>` (an explicit allowlist; no default).
+Optionally set `RUN_AGENTIC_LLM_PRICE_TABLE_PATH` (a JSON price table; costs are labelled estimates and
+are `null` without a price) and `RUN_AGENTIC_LLM_FALLBACK_ENABLED=true` (fallback also needs routes in
+the published agent). Keys are read from the environment or an untracked `.env`, never from agent
+configuration. The `llm` entry of `GET /api/v1/runtimes` (`details.enabled_providers`) shows which providers are enabled and configured. Try it
+without any key or network: `RUN_AGENTIC_LLM_PROVIDERS=fake`, `RUN_AGENTIC_LLM_ALLOWED_MODELS=fake:*`
+(the model name picks a behaviour, e.g. `echo`, `quota`, `drop`).
+
+```powershell
+# register (runtime_type "llm"), publish, execute; see docs/specifications/004-llm-gateway.md section 2
+curl -X POST http://127.0.0.1:8000/api/v1/agents -H "Content-Type: application/json" -d @agent.json
+curl -X POST http://127.0.0.1:8000/api/v1/agents/<id>/versions/1/publish -H "Content-Type: application/json" -d '{"expected_revision": 1}'
+curl -X POST http://127.0.0.1:8000/api/v1/agents/<id>/execute -H "Content-Type: application/json" -d '{"input": {"question": "hi"}}'
+curl http://127.0.0.1:8000/api/v1/executions/<execution_id>      # attempts, usage, estimated cost
+```
+
+With PostgreSQL the database must be at revision `0002` (see `docs/database/operations.md`). A full
+walk-through (publish, execute, attempts and usage, a permitted fallback, an ambiguous timeout,
+restart and readback) runs offline with `python scripts/demo/m4_demo.py` (disposable test database;
+`--backend memory` needs none). **No live provider call has been made yet**; the adapters are
+verified against mocked transports only (`docs/specifications/004-llm-gateway.md`, sections 8, 10, 11).
+
 ## Configuration
 
 All framework settings use the `RUN_AGENTIC_` prefix; see [.env.example](.env.example) (kept in sync with the code by a test). External tracing is disabled and cannot be enabled in M1. Vendor variables (for example `OPENAI_AGENTS_DISABLE_TRACING`) are documented separately in that file. **Never commit `.env` or API keys.**
@@ -162,7 +196,7 @@ Dependencies point inward only: `api → application → domain`; `infrastructur
 
 ## Versioning
 
-The **framework release version** (currently `0.3.0`) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
+The **framework release version** (currently `0.4.0`, the M4 release candidate: not yet tagged) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
 
 ## Repositories
 
