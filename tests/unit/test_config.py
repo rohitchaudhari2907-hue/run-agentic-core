@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from support.env_secrets import has_credential_url, secret_field_names
 from support.production import production_settings
 
 from run_agentic.core.config import Settings
@@ -77,8 +78,8 @@ def test_env_example_matches_settings_and_loads() -> None:
 
 def test_env_example_contains_no_secrets() -> None:
     text = (ROOT / ".env.example").read_text()
-    # Horizontal whitespace only: an empty placeholder like "OPENAI_API_KEY=" is allowed.
-    assert not re.search(r"(?im)^\w*(api[_-]?key|secret|token|password)\w*[ \t]*=[ \t]*\S+", text)
+    assert secret_field_names(text) == []  # names only; the exemption lives in support.env_secrets
+    assert not has_credential_url(text)
 
 
 @pytest.mark.parametrize(

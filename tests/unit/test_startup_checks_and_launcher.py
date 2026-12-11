@@ -26,9 +26,10 @@ class _Driver(Exception):
     ("revisions", "reason"),
     [
         ([], "DATABASE_SCHEMA_MISSING"),
-        (["0001"], None),
+        (["0002"], None),
+        (["0001"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # an M3 schema: migrate first, never auto
         (["0000"], "DATABASE_SCHEMA_INCOMPATIBLE"),
-        (["0002"], "DATABASE_SCHEMA_INCOMPATIBLE"),
+        (["0003"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # written by a newer release
         (["0001", "0002"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # branched history
     ],
 )

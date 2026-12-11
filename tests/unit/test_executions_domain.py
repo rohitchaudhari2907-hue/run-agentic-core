@@ -40,7 +40,6 @@ def test_finish_returns_a_new_record_and_only_once() -> None:
         {"status": S.COMPLETED, "completed_at": None},
         {"status": S.FAILED, "completed_at": T0},  # failure without an error code
         {"status": S.COMPLETED, "completed_at": T0, "error_code": "BOOM"},
-        {"status": S.FAILED, "completed_at": T0, "error_code": "BOOM", "usage": TokenUsage(1, 1)},
         {"status": S.COMPLETED, "completed_at": T0, "duration_ms": -1.0},
         {"status": S.COMPLETED, "completed_at": T0, "duration_ms": float("nan")},
         {"status": S.FAILED, "completed_at": T0, "error_code": "lower-case"},
@@ -84,11 +83,28 @@ def test_staleness_needs_running_and_deadline_plus_grace() -> None:
     assert not record.finish(completed()).is_stale(T0 + timedelta(days=1), grace)
 
 
+def test_a_failed_execution_may_carry_reported_usage() -> None:
+    """M4: a refused or failed call can still have consumed tokens, so any terminal status may
+    carry usage (only RUNNING may not)."""
+    failed_with_usage = replace(
+        make_record(),
+        status=S.FAILED,
+        completed_at=T0,
+        error_code="LLM_REFUSED",
+        usage=TokenUsage(7, 3),
+    )
+    assert failed_with_usage.usage == TokenUsage(7, 3)
+    with pytest.raises(ValueError, match="running"):
+        replace(make_record(), usage=TokenUsage(1, 1))
+
+
 def test_interrupted_means_unknown_outcome() -> None:
-    interrupted = make_record().interrupted(T0 + timedelta(hours=1))
+    interrupted, attempts = make_record().interrupted(T0 + timedelta(hours=1))
     assert interrupted.status is S.INTERRUPTED
     assert interrupted.error_code == "EXECUTION_INTERRUPTED"
     assert interrupted.usage is None
+    assert interrupted.model_run is None
+    assert attempts == ()  # history without attempts stays without attempts: nothing is invented
 
 
 @pytest.mark.parametrize(
@@ -111,3 +127,29 @@ def test_page_of_reports_the_true_total_on_an_empty_page() -> None:
     page = page_of(records, ExecutionQuery(limit=2, offset=10))
     assert page.items == ()
     assert page.total == 3
+
+
+def test_outcome_rejects_an_unresolved_attempt_and_a_failed_last_attempt_on_success() -> None:
+    from support.executions import A, attempt, llm_outcome
+
+    from run_agentic.domain.llm import AttemptOutcome, UsageReport, summarize_attempts
+
+    in_flight = replace(
+        attempt(1),
+        outcome=AttemptOutcome.IN_FLIGHT,
+        duration_ms=None,
+        error_code=None,
+        usage=UsageReport(),
+        estimated_cost_micros=None,
+        price_table_id=None,
+        provider_request_id=None,
+    )
+    with pytest.raises(ValueError, match="unresolved"):
+        ExecutionOutcome(S.FAILED, T0, error_code="X_FAILED", attempts=(in_flight,))
+    with pytest.raises(ValueError, match="succeeded attempt"):
+        llm_outcome(S.COMPLETED, [attempt(1, A.REFUSED)])
+    with pytest.raises(ValueError, match="unique, increasing"):
+        ExecutionOutcome(S.FAILED, T0, error_code="X_FAILED", attempts=(attempt(2), attempt(1)))
+    orphan_summary = summarize_attempts((attempt(1),))
+    with pytest.raises(ValueError, match="needs its attempts"):
+        ExecutionOutcome(S.FAILED, T0, error_code="X_FAILED", model_run=orphan_summary)

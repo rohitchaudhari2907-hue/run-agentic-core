@@ -1,6 +1,6 @@
 # RUN Agentic Solution — Master Roadmap
 
-Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M3 completion (release v0.3.0).
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at the end of M4 Phase 6 (all phases verified offline; v0.3.0 is the last release; 0.4.0 is prepared on the branch, untagged).
 
 Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
 
@@ -11,7 +11,7 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 | M1 | Core Framework Foundation | core | — | ✅ |
 | M2 | Agent Management | core | M1 | ✅ |
 | M3 | Persistence and Execution History | core | M1 | ✅ (test-database scope) |
-| M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | ⬜ |
+| M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | 🟨 |
 | M5 | Prompt and Tool Management | core | M2, M3 | ⬜ |
 | M6 | Orchestration | core | M2, M3, M4, M5 | ⬜ |
 | M7 | Knowledge and Memory | core | M3, M4 | ⬜ |
@@ -68,20 +68,24 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 - ✅ Environment-specific configuration for databases (settings, validation, redaction and PostgreSQL startup verified)
 - ⬜ Operator follow-ups: apply migration `0001` to `run_agentic_db` (after an owner-role backup) and rehearse a restore into a separate database
 
-## M4 — LLM Gateway and Providers (core)
+## M4 — LLM Gateway and Providers (core) 🟨 (in progress on `feature/m4-llm-gateway`)
+**Specification:** [004-llm-gateway.md](specifications/004-llm-gateway.md) · ADR-0016 (gateway, provider SDKs, decision D3), ADR-0017 (attempt history and crash boundary, revision 0002).
+
+**Progress:** Phase 1 (domain, gateway, fake provider, `llm` runtime, configuration checks, the error/retry/fallback matrix), Phase 2 (revision `0002`, durable attempts, history API, reconciliation) and Phase 3 (the direct OpenAI Responses API adapter) Phase 4 (the Anthropic Messages adapter) and Phase 5 (the Amazon Bedrock Converse adapter) are implemented and verified **offline**, on memory and on the PostgreSQL test database (`run_agentic_test`, left at revision `0002`). **No live provider call has ever been made:** the OpenAI and Anthropic adapters are verified only against mocked HTTP transports with dummy keys, and the Bedrock adapter against the real AWS SDK with the HTTP send mocked and no AWS access possible; the opt-in live smoke tests are plan items, not run (they need explicit billing approval). Phase 6 (end-to-end demo `scripts/demo/m4_demo.py`, opt-in live smoke harness, acceptance review in specification 004 section 10, documentation, version `0.4.0` on the branch) is verified offline; nothing is committed, merged or tagged yet. M4 stays 🟨 because the acceptance sentence below requires a live provider. Per-provider status: fake ✅ verified · OpenAI 🟨 offline-verified, live unverified · Anthropic 🟨 offline-verified, live unverified · Bedrock 🟨 offline-verified, live unverified. The development database `run_agentic_db` has not been migrated.
+
 **Acceptance:** one provider-independent gateway serves mock and at least one live provider; routing and fallback are configuration-driven; token usage and cost are recorded per execution; budgets and max-turn/recursion limits are enforced. Live provider tests are opt-in and require explicit billing approval.
 
-- ⬜ Provider-independent LLM Gateway
-- ⬜ OpenAI integration (OpenAI Agents SDK / Responses API)
-- ⬜ Anthropic integration
-- ⬜ Extensible AWS Bedrock integration
-- ⬜ Model configuration
-- ⬜ Model routing
-- ⬜ Model fallback policies
-- ⬜ Token usage tracking
-- ⬜ Execution budgets
-- ⬜ Cost management
-- ⬜ Maximum turns and recursion limits
+- 🟨 Provider-independent LLM Gateway (port, gateway and fake provider verified; no live adapter yet)
+- 🟨 OpenAI integration (direct Responses API adapter per D3; offline-verified with a mocked transport; live behaviour unverified; the Agents SDK is reserved for M5/M6)
+- 🟨 Anthropic integration (Messages API adapter; offline-verified with a mocked transport; live behaviour unverified; no temperature, see specification 004 section 8.1)
+- 🟨 Extensible AWS Bedrock integration (Converse adapter on `aiobotocore`; native structured output instead of the planned forced tool use; offline-verified against the real SDK with mocked AWS; live behaviour unverified; the Converse API reports no model identity, see specification 004 section 8.2)
+- ✅ Model configuration (versioned `runtime_config`; draft, publish and execution checks verified offline)
+- 🟨 Model routing (static ordered routes from the published version; verified with the fake provider)
+- 🟨 Model fallback policies (double opt-in, only after rate limit, quota or outage; verified with the fake provider)
+- 🟨 Token usage tracking (provider-reported, unknown distinct from zero, persisted per attempt and execution; verified with the fake provider)
+- 🟨 Execution budgets (worst-case pre-flight per attempt; verified with the fake provider)
+- 🟨 Cost management (estimates from an operator price table, labelled and never presented when usage or price is unknown; the price loader and unit conversion are fully tested; no real provider prices have been loaded or checked)
+- 🟨 Maximum turns and recursion limits (M4 fixes one turn; recursion limits move to M6)
 
 ## M5 — Prompt and Tool Management (core)
 **Acceptance:** prompts and tools are registered, versioned and referenced by agents; tool arguments and outputs are validated; tool permissions and allowlists are enforced; MCP and REST tools work against test servers.

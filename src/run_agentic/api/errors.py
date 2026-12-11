@@ -1,6 +1,7 @@
 """Global exception handlers producing the standard error envelope."""
 
 import logging
+import math
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -42,6 +43,22 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.ExecutionHistoryCapacityError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.ServiceNotReadyError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.ExecutionNotFoundError: HTTPStatus.NOT_FOUND,
+    # M4 LLM gateway (specification 004, error matrix). Upstream failures are not the client's
+    # fault: provider credentials, quota, rate limits and outages are 503; a provider answer that
+    # cannot be used is 502; a refusal or an input the model cannot take is 422.
+    domain_errors.LlmRefusedError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.LlmContentFilteredError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.LlmInputTooLargeError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.LlmBudgetExceededError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.LlmRouteNotAllowedError: HTTPStatus.CONFLICT,
+    domain_errors.LlmOutputIncompleteError: HTTPStatus.BAD_GATEWAY,
+    domain_errors.LlmRequestRejectedError: HTTPStatus.BAD_GATEWAY,
+    domain_errors.LlmOutcomeUnknownError: HTTPStatus.BAD_GATEWAY,
+    domain_errors.LlmProviderAuthError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.LlmProviderNotConfiguredError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.LlmRateLimitedError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.LlmQuotaExhaustedError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.LlmProviderUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
     # AgentOutputInvalidError, AgentExecutionError, PersistenceError, ExecutionIdConflictError
     # and unmapped errors fall back to 500.
 }
@@ -129,8 +146,16 @@ async def _handle_domain_error(request: Request, exc: Exception) -> JSONResponse
         ErrorDetail(loc=list(i.loc), msg=i.msg, type=i.type)
         for i in exc.details[:_MAX_ERROR_DETAILS]
     ] or None
+    headers = None
+    if isinstance(exc, domain_errors.LlmRateLimitedError) and exc.retry_after_seconds is not None:
+        headers = {"Retry-After": str(max(1, math.ceil(exc.retry_after_seconds)))}
     return error_response(
-        request, status_code=status_code, code=exc.code, message=exc.message, details=details
+        request,
+        status_code=status_code,
+        code=exc.code,
+        message=exc.message,
+        details=details,
+        headers=headers,
     )
 
 

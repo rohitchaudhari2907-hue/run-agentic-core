@@ -3,6 +3,7 @@ tests/integration/postgres)."""
 
 import ast
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.database_settings import IntegrationTestDatabaseSettings
@@ -20,12 +21,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PASSWORD = "Zq9!t3st/p@ss:w\"rd'%20\\x"
 
 
-def test_all_three_tables_live_in_run_core() -> None:
+def test_all_tables_live_in_run_core() -> None:
     assert SCHEMA == SCHEMA_NAME == "run_core"
     assert {t.fullname for t in Base.metadata.tables.values()} == {
         "run_core.agents",
         "run_core.agent_versions",
         "run_core.agent_executions",
+        "run_core.agent_execution_attempts",  # revision 0002
     }
 
 
@@ -50,14 +52,21 @@ def test_executions_reference_the_exact_version_with_a_composite_foreign_key() -
     ]
 
 
-def test_expected_revision_is_the_only_migration_head() -> None:
-    revisions = []
+def test_expected_revision_is_the_migration_head_of_a_linear_history() -> None:
+    revisions: dict[str, str | None] = {}
     for path in (ROOT / "migrations" / "versions").glob("*.py"):
         module = ast.parse(path.read_text(encoding="utf-8"))
+        found: dict[str, Any] = {}
         for node in module.body:
-            if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "revision":
-                revisions.append(ast.literal_eval(node.value))  # type: ignore[arg-type]
-    assert revisions == [EXPECTED_SCHEMA_REVISION]
+            if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") in {
+                "revision",
+                "down_revision",
+            }:
+                found[node.target.id] = ast.literal_eval(node.value)  # type: ignore[arg-type,union-attr]
+        revisions[found["revision"]] = found["down_revision"]
+    assert revisions == {"0001": None, "0002": "0001"}  # one linear chain
+    heads = set(revisions) - {down for down in revisions.values() if down}
+    assert heads == {EXPECTED_SCHEMA_REVISION}
 
 
 def test_alembic_configuration_holds_no_connection_details() -> None:

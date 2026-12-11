@@ -5,13 +5,13 @@ row (created by the ``history`` fixture) because the table has an exact-version 
 """
 
 import pytest
-from execution_history_contract import ExecutionHistoryContract
+from execution_history_contract import ExecutionAttemptContract
 from support.pg_history import HistoryWithFixtures
 
 from run_agentic.application.ports import ExecutionHistoryRepository
 
 
-class TestPostgresExecutionHistory(ExecutionHistoryContract):
+class TestPostgresExecutionHistory(ExecutionAttemptContract):
     @pytest.fixture
     def history(self, history: HistoryWithFixtures) -> ExecutionHistoryRepository:
         return history  # type: ignore[return-value]

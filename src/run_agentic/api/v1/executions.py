@@ -52,10 +52,18 @@ async def list_executions(
     "/{execution_id}",
     response_model=ExecutionResponse,
     summary="Get one execution record",
+    description=(
+        "For LLM executions the response includes the ordered `attempts`: each model call with its "
+        "route, dispatch state, outcome, safe error code, reported usage and estimated cost. A "
+        "call is recorded durably *before* the provider is contacted, so an `interrupted` "
+        "execution can show an attempt with outcome `outcome_unknown`: it may have been sent, "
+        "and it is never replayed."
+    ),
     responses={404: {**_ERROR, "description": "Execution not found."}},
 )
 async def get_execution(
     execution_id: Annotated[UUID, Path(description="Execution identifier (UUID).")],
     service: ExecutionHistoryServiceDep,
 ) -> ExecutionResponse:
-    return to_execution_response(await service.get(execution_id))
+    record = await service.get(execution_id)
+    return to_execution_response(record, await service.get_attempts(execution_id))

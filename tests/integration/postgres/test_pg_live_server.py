@@ -208,7 +208,7 @@ def test_the_live_process_serves_an_incompatible_schema_never(
     workdir: Path,
     servers: list[LiveServer],
 ) -> None:
-    owner_connection.execute(text("UPDATE run_core.alembic_version SET version_num = '0002'"))
+    owner_connection.execute(text("UPDATE run_core.alembic_version SET version_num = '0003'"))
     owner_connection.commit()
     try:
         server = launch(servers, pg_settings, workdir, "schema")
@@ -216,7 +216,7 @@ def test_the_live_process_serves_an_incompatible_schema_never(
         assert '"reason": "DATABASE_SCHEMA_INCOMPATIBLE"' in server.log_text()
     finally:
         owner_connection.rollback()
-        owner_connection.execute(text("UPDATE run_core.alembic_version SET version_num = '0001'"))
+        owner_connection.execute(text("UPDATE run_core.alembic_version SET version_num = '0002'"))
         owner_connection.commit()
 
 

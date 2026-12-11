@@ -16,7 +16,13 @@ Status semantics
 ``INTERRUPTED``  **the outcome is unknown.** Set only by stale-run reconciliation for a record
                  that stayed ``RUNNING`` past its deadline plus a grace period (the process died,
                  or the terminal write failed). The agent may have finished, failed or never run;
-                 it is **never** replayed.
+                 it is **never** replayed. Attempts that were announced (durably, before the
+                 provider call) but never resolved are closed as ``outcome_unknown``.
+
+LLM executions (M4) additionally carry a :class:`~run_agentic.domain.llm.ModelRunSummary` and an
+ordered list of :class:`~run_agentic.domain.llm.AttemptRecord`. Token counts are those the
+provider reported (``None`` = unknown, never zero); any terminal status may carry them, because a
+refused or failed call can still have consumed tokens.
 """
 
 import math
@@ -30,6 +36,13 @@ from uuid import UUID
 from run_agentic.domain.agent_registry import Page
 from run_agentic.domain.agents import TokenUsage
 from run_agentic.domain.errors import InvalidQueryError, InvalidStateTransitionError
+from run_agentic.domain.llm import (
+    AttemptOutcome,
+    AttemptRecord,
+    ModelRunSummary,
+    close_unresolved,
+    summarize_attempts,
+)
 
 ERROR_CODE_PATTERN: Final = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 CORRELATION_ID_PATTERN: Final = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
@@ -106,9 +119,6 @@ def _check_terminal_state(
     if error_code is None:
         msg = "An unsuccessful execution needs an error_code."
         raise ValueError(msg)
-    if usage is not None:
-        msg = "Token usage is recorded only for completed executions."
-        raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +130,8 @@ class ExecutionOutcome:
     duration_ms: float | None = None
     usage: TokenUsage | None = None
     error_code: str | None = None
+    model_run: ModelRunSummary | None = None
+    attempts: tuple[AttemptRecord, ...] = ()
 
     def __post_init__(self) -> None:
         if self.status is ExecutionRecordStatus.RUNNING:
@@ -128,6 +140,24 @@ class ExecutionOutcome:
         _check_terminal_state(
             self.status, self.completed_at, self.duration_ms, self.usage, self.error_code
         )
+        numbers = [a.number for a in self.attempts]
+        if numbers != sorted(set(numbers)):
+            msg = "Attempts must have unique, increasing numbers."
+            raise ValueError(msg)
+        if any(a.outcome is AttemptOutcome.IN_FLIGHT for a in self.attempts):
+            msg = "A finished execution has no unresolved attempts."
+            raise ValueError(msg)
+        if self.model_run is not None and not self.attempts:
+            msg = "A model run summary needs its attempts."
+            raise ValueError(msg)
+        # Only a succeeded attempt (a complete answer that RUN validated) can complete a run.
+        if (
+            self.status is ExecutionRecordStatus.COMPLETED
+            and self.attempts
+            and self.attempts[-1].outcome is not AttemptOutcome.SUCCEEDED
+        ):
+            msg = "A completed execution ends with a succeeded attempt."
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +178,7 @@ class ExecutionRecord:
     duration_ms: float | None = None
     usage: TokenUsage | None = None
     error_code: str | None = None
+    model_run: ModelRunSummary | None = None
 
     def __post_init__(self) -> None:
         if not CORRELATION_ID_PATTERN.fullmatch(self.correlation_id):
@@ -167,6 +198,9 @@ class ExecutionRecord:
         _check_terminal_state(
             self.status, self.completed_at, self.duration_ms, self.usage, self.error_code
         )
+        if self.is_running and self.model_run is not None:
+            msg = "A running execution has no model run summary."
+            raise ValueError(msg)
 
     @property
     def is_running(self) -> bool:
@@ -183,21 +217,41 @@ class ExecutionRecord:
             duration_ms=outcome.duration_ms,
             usage=outcome.usage,
             error_code=outcome.error_code,
+            model_run=outcome.model_run,
         )
 
     def is_stale(self, now: datetime, grace: timedelta) -> bool:
         """RUNNING past its deadline plus ``grace``: no live execution can still be using it."""
         return self.is_running and self.deadline_at + grace < now
 
-    def interrupted(self, now: datetime) -> "ExecutionRecord":
-        """The reconciled form of a stale record: outcome unknown, never replayed."""
-        return self.finish(
+    def interrupted(
+        self, now: datetime, attempts: tuple[AttemptRecord, ...] = ()
+    ) -> "tuple[ExecutionRecord, tuple[AttemptRecord, ...]]":
+        """The reconciled form of a stale record: outcome unknown, never replayed.
+
+        ``attempts`` are the durable attempts of this execution. Unresolved ones are closed as
+        ``outcome_unknown`` (they may have reached the provider) and the totals are computed from
+        what was durably recorded, so a crash never invents usage and never hides a dispatch.
+        Returns the new record and the resolved attempts to store.
+        """
+        resolved = close_unresolved(attempts)
+        run = summarize_attempts(resolved)
+        usage = (
+            TokenUsage(run.usage.input_tokens or 0, run.usage.output_tokens or 0)
+            if run is not None and run.usage.known
+            else None
+        )
+        record = self.finish(
             ExecutionOutcome(
                 status=ExecutionRecordStatus.INTERRUPTED,
                 completed_at=now,
+                usage=usage,
                 error_code=ERROR_INTERRUPTED,
+                model_run=run,
+                attempts=resolved,
             )
         )
+        return record, resolved
 
 
 @dataclass(frozen=True, slots=True)

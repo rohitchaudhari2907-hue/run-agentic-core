@@ -97,7 +97,7 @@ def test_framework_release_version_has_a_single_source_and_is_consistent() -> No
     assert "version" in pyproject["project"]["dynamic"]
     assert pyproject["tool"]["hatch"]["version"]["path"] == "src/run_agentic/__init__.py"
 
-    assert __version__ == "0.3.0"  # update together with the release tag
+    assert __version__ == "0.4.0"  # update together with the release tag
     assert version("run-agentic-core") == __version__
     app = create_app(Settings(_env_file=None, environment="test"))
     assert app.version == __version__

@@ -88,7 +88,7 @@ def test_the_eighteen_step_demonstration(
             revision = connection.execute(
                 text("SELECT version_num FROM run_core.alembic_version")
             ).scalar_one()
-        assert revision == "0001"
+        assert revision == "0002"
         step(
             1,
             "Alembic upgrade head",
@@ -276,12 +276,12 @@ def test_the_eighteen_step_demonstration(
             connection.execute(
                 text("SELECT version_num FROM run_core.alembic_version")
             ).scalar_one()
-            == "0001"
+            == "0002"
         )
     assert all(
         server.process is not None and server.process.poll() is not None for server in servers
     )
-    print("RESULT 18/18 steps passed; run_agentic_test at revision 0001; no server left running")
+    print("RESULT 18/18 steps passed; run_agentic_test at revision 0002; no server left running")
 
 
 @pytest.mark.skipif(

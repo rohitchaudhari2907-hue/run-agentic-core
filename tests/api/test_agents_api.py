@@ -457,7 +457,7 @@ def test_draft_only_agent_not_executable(api: TestClient) -> None:
 def test_runtime_discovery(api: TestClient) -> None:
     data = api.get(f"{BASE}/runtimes").json()
     by_type = {item["type"]: item for item in data["items"]}
-    assert set(by_type) == {"mock", "python"}
+    assert set(by_type) == {"mock", "python", "llm"}
     assert "echo" in by_type["python"]["details"]["handlers"]
     assert by_type["python"]["runtime_config_schema"]["required"] == ["handler"]
     assert data["supported_roles"] == ["standalone"]

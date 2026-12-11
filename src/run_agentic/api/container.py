@@ -17,9 +17,12 @@ from run_agentic.application.execution_history import (
     ReconcileStaleExecutionsUseCase,
 )
 from run_agentic.application.limits import PayloadLimits, SchemaLimits
+from run_agentic.application.llm_config import LlmPolicy, usd_to_micros
+from run_agentic.application.llm_gateway import LlmGateway
 from run_agentic.application.ports import (
     AgentRepository,
     ExecutionHistoryRepository,
+    LlmProviderClient,
     ReadinessProbe,
     RuntimeProvider,
 )
@@ -31,11 +34,13 @@ from run_agentic.application.python_handlers import (
 from run_agentic.application.readiness import ReadinessService
 from run_agentic.application.schema_cache import CompiledSchemaCache
 from run_agentic.application.validation_executor import ValidationExecutor
-from run_agentic.core.config import Settings
+from run_agentic.core.config import ProviderCredentials, Settings
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.infrastructure.json_schema_validator import JsonSchemaValidatorAdapter
+from run_agentic.infrastructure.llm.price_table import PriceTableError, load_price_table
 from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
+from run_agentic.infrastructure.runtimes.llm import LlmRuntimeProvider
 from run_agentic.infrastructure.runtimes.mock_json import MockJsonRuntimeProvider
 from run_agentic.infrastructure.runtimes.python_handler import PythonHandlerRuntimeProvider
 
@@ -109,6 +114,88 @@ def build_persistence(settings: Settings) -> PersistenceBundle:
     return build_memory_persistence(settings)
 
 
+def llm_policy_from_settings(settings: Settings) -> LlmPolicy:
+    cap = settings.llm_max_cost_per_execution_usd
+    return LlmPolicy(
+        enabled_providers=settings.enabled_llm_providers,
+        allowed_models=settings.allowed_llm_models,
+        fallback_enabled=settings.llm_fallback_enabled,
+        max_attempts=settings.llm_max_attempts,
+        max_output_tokens=settings.llm_max_output_tokens,
+        max_cost_micros=usd_to_micros(cap) if cap is not None else None,
+        min_attempt_seconds=settings.llm_min_attempt_seconds,
+        validation_reserve_seconds=settings.llm_validation_reserve_seconds,
+        retry_base_delay_seconds=settings.llm_retry_base_delay_seconds,
+        retry_max_delay_seconds=settings.llm_retry_max_delay_seconds,
+    )
+
+
+def build_llm_client(provider: str, settings: Settings) -> LlmProviderClient:
+    """Create the adapter of one enabled provider. Vendor SDKs are imported here, lazily, so that
+    a server without that provider enabled never imports its SDK (tested in test_packaging)."""
+    if provider == "fake":
+        from run_agentic.infrastructure.llm.fake import FakeLlmProvider
+
+        return FakeLlmProvider()
+    if provider == "openai":
+        try:  # the SDK is an optional extra: a missing one is a clear startup error, not an import
+            from run_agentic.infrastructure.llm.openai_responses import OpenAiResponsesProvider
+        except ImportError:
+            msg = (
+                "RUN_AGENTIC_LLM_PROVIDERS enables 'openai', but the 'openai' extra is not "
+                "installed."
+            )
+            raise ValueError(msg) from None
+        key = ProviderCredentials().openai_api_key  # type: ignore[call-arg]
+        return OpenAiResponsesProvider(key.get_secret_value() if key else None)
+    if provider == "anthropic":
+        try:  # optional extra, as for OpenAI
+            from run_agentic.infrastructure.llm.anthropic_messages import AnthropicMessagesProvider
+        except ImportError:
+            msg = (
+                "RUN_AGENTIC_LLM_PROVIDERS enables 'anthropic', but the 'anthropic' extra is "
+                "not installed."
+            )
+            raise ValueError(msg) from None
+        anthropic_key = ProviderCredentials().anthropic_api_key  # type: ignore[call-arg]
+        return AnthropicMessagesProvider(
+            anthropic_key.get_secret_value() if anthropic_key else None
+        )
+    if provider == "bedrock":
+        try:  # optional extra, as for the other providers
+            from run_agentic.infrastructure.llm.bedrock_converse import BedrockConverseProvider
+        except ImportError:
+            msg = (
+                "RUN_AGENTIC_LLM_PROVIDERS enables 'bedrock', but the 'bedrock' extra is not "
+                "installed."
+            )
+            raise ValueError(msg) from None
+        return BedrockConverseProvider(  # credentials: the AWS default chain, resolved lazily
+            settings.llm_bedrock_region,
+            read_timeout_seconds=float(settings.execution_timeout_seconds),
+        )
+    msg = f"The LLM provider adapter '{provider}' is not available in this build."
+    raise ValueError(msg)
+
+
+def build_llm_gateway(
+    settings: Settings, clients: Mapping[str, LlmProviderClient] | None = None
+) -> LlmGateway:
+    """``clients`` lets hosts and tests supply adapters; by default they come from settings."""
+    if clients is None:
+        clients = {
+            name: build_llm_client(name, settings) for name in settings.enabled_llm_providers
+        }
+    prices = None
+    if settings.llm_price_table_path is not None:
+        try:
+            prices = load_price_table(settings.llm_price_table_path)
+        except PriceTableError as error:  # name the setting; the message holds no file content
+            msg = f"RUN_AGENTIC_LLM_PRICE_TABLE_PATH: {error}"
+            raise PriceTableError(msg) from None
+    return LlmGateway(clients, llm_policy_from_settings(settings), prices)
+
+
 @dataclass(frozen=True, slots=True)
 class Container:
     repository: AgentRepository
@@ -121,6 +208,7 @@ class Container:
     history: ExecutionHistoryService
     reconciler: ReconcileStaleExecutionsUseCase
     readiness: ReadinessService
+    llm_gateway: LlmGateway | None = None
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -136,8 +224,12 @@ class Container:
             try:
                 self.close()
             finally:
-                if self.persistence.aclose is not None:
-                    await self.persistence.aclose()
+                try:
+                    if self.llm_gateway is not None:
+                        await self.llm_gateway.aclose()  # provider HTTP clients
+                finally:
+                    if self.persistence.aclose is not None:
+                        await self.persistence.aclose()
 
 
 def build_container(
@@ -146,8 +238,10 @@ def build_container(
     runtime_providers: Sequence[RuntimeProvider] = (),
     *,
     persistence: PersistenceBundle | None = None,
+    llm_gateway: LlmGateway | None = None,
 ) -> Container:
     persistence = persistence or build_persistence(settings)
+    gateway = llm_gateway or build_llm_gateway(settings)
     repository = persistence.repository
     validator = JsonSchemaValidatorAdapter(
         SchemaLimits(
@@ -163,6 +257,7 @@ def build_container(
         [
             MockJsonRuntimeProvider(),
             PythonHandlerRuntimeProvider(handler_registry),
+            LlmRuntimeProvider(gateway),
             *runtime_providers,
         ]
     )
@@ -205,4 +300,5 @@ def build_container(
         readiness=ReadinessService(
             persistence.readiness, timeout_seconds=settings.readiness_timeout_seconds
         ),
+        llm_gateway=gateway,
     )

@@ -27,6 +27,10 @@ THIRD_PARTY: dict[str, set[str]] = {
 # Narrowly scoped exceptions (ADR-0009): only the JSON Schema adapter may import these.
 FILE_THIRD_PARTY: dict[str, set[str]] = {
     "infrastructure/json_schema_validator.py": {"jsonschema", "referencing"},
+    # D3 (ADR-0016): the OpenAI adapter calls the official client directly; no other module may.
+    "infrastructure/llm/openai_responses.py": {"openai"},
+    "infrastructure/llm/anthropic_messages.py": {"anthropic"},
+    "infrastructure/llm/bedrock_converse.py": {"aiobotocore", "botocore"},
 }
 # Directory-scoped exceptions (ADR-0012): only the PostgreSQL adapter package may import the ORM.
 # psycopg is never imported directly (SQLAlchemy loads the driver from the URL) and Alembic lives
@@ -74,7 +78,14 @@ def test_third_party_exceptions_are_scoped_to_existing_infrastructure_files() ->
     for relative, packages in FILE_THIRD_PARTY.items():
         assert relative.startswith("infrastructure/")
         assert (SRC / relative).is_file()
-        assert packages <= {"jsonschema", "referencing"}
+        assert packages <= {
+            "jsonschema",
+            "referencing",
+            "openai",
+            "anthropic",
+            "aiobotocore",
+            "botocore",
+        }
 
 
 def test_directory_scoped_third_party_exceptions_point_at_infrastructure_packages() -> None:
@@ -91,6 +102,22 @@ def test_database_libraries_stay_inside_the_postgres_adapter_package() -> None:
         assert not tops & NEVER_IMPORTED_IN_SRC, f"{path.name} imports a forbidden DB package"
         if "sqlalchemy" in tops:
             assert allowed_directory in path.parents, f"{path.name} imports sqlalchemy"
+
+
+def test_vendor_sdks_are_imported_only_by_their_own_adapter_module() -> None:
+    owners = {
+        "openai": SRC / "infrastructure" / "llm" / "openai_responses.py",
+        "anthropic": SRC / "infrastructure" / "llm" / "anthropic_messages.py",
+        "aiobotocore": SRC / "infrastructure" / "llm" / "bedrock_converse.py",
+        "botocore": SRC / "infrastructure" / "llm" / "bedrock_converse.py",
+    }
+    for path in SRC.rglob("*.py"):
+        tops = {m.split(".")[0] for m in _imports(path)}
+        for package, owner in owners.items():
+            if package in tops:
+                assert path == owner, f"{path.name} imports {package}"
+        # the Agents SDK is not used by RUN's adapters (decision D3)
+        assert not tops & {"agents", "boto3"}, path.name
 
 
 def test_domain_and_application_never_import_database_libraries() -> None:

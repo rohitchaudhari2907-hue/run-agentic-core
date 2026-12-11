@@ -8,6 +8,7 @@ from enum import StrEnum
 from types import MappingProxyType
 
 from run_agentic.domain.json_types import JsonObject, freeze_json_object
+from run_agentic.domain.llm import AttemptLog
 
 
 class ExecutionStatus(StrEnum):
@@ -93,6 +94,8 @@ class ExecutionContext:
     correlation_id: str
     deadline: float
     metadata: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    attempts: AttemptLog | None = field(default=None, compare=False)
+    """M4: collector for model attempts, owned by the execution use case (``None`` elsewhere)."""
 
     @classmethod
     def create(
@@ -101,12 +104,14 @@ class ExecutionContext:
         correlation_id: str,
         timeout_seconds: float,
         metadata: Mapping[str, str] | None = None,
+        attempts: AttemptLog | None = None,
     ) -> "ExecutionContext":
         return cls(
             execution_id=str(uuid.uuid4()),
             correlation_id=correlation_id,
             deadline=time.monotonic() + timeout_seconds,
             metadata=MappingProxyType(dict(metadata or {})),
+            attempts=attempts,
         )
 
     def remaining_seconds(self) -> float:

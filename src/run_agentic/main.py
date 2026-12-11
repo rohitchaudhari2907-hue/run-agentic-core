@@ -14,6 +14,7 @@ from run_agentic.api.container import PersistenceBundle, build_container
 from run_agentic.api.errors import register_exception_handlers
 from run_agentic.api.middleware import BodySizeLimitMiddleware, CorrelationIdMiddleware
 from run_agentic.api.v1.router import api_v1_router
+from run_agentic.application.llm_gateway import LlmGateway
 from run_agentic.application.ports import RuntimeProvider
 from run_agentic.application.python_handlers import PythonAgentHandler
 from run_agentic.core.config import Settings
@@ -40,6 +41,7 @@ def create_app(
     python_handlers: Mapping[str, PythonAgentHandler] | None = None,
     runtime_providers: Sequence[RuntimeProvider] = (),
     persistence: PersistenceBundle | None = None,
+    llm_gateway: LlmGateway | None = None,
 ) -> FastAPI:
     """Build the FastAPI application. Pass ``settings`` explicitly in tests.
 
@@ -47,12 +49,14 @@ def create_app(
     runtime types. They are frozen at startup; there is no HTTP API to register them.
     ``persistence`` lets the host (and tests) supply the repository, execution history and
     readiness probe; by default they are built from ``settings.repository_backend``.
+    ``llm_gateway`` lets the host (and tests) supply LLM provider adapters; by default the enabled
+    providers are built from ``settings.llm_providers``.
     """
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        configure_logging(settings)
+        configure_logging(settings, app.state.container.llm_gateway.secret_values())
         logger.info(
             "application starting",
             extra={"environment": settings.environment, "version": __version__},
@@ -94,7 +98,11 @@ def create_app(
     )
     app.state.settings = settings
     app.state.container = build_container(
-        settings, python_handlers, runtime_providers, persistence=persistence
+        settings,
+        python_handlers,
+        runtime_providers,
+        persistence=persistence,
+        llm_gateway=llm_gateway,
     )
     # Added first so it sits inside CorrelationIdMiddleware (which must be outermost).
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)

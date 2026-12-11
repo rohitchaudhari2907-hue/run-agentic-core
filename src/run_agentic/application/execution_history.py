@@ -9,6 +9,7 @@ from run_agentic.application.ports import ExecutionHistoryRepository
 from run_agentic.domain.agent_registry import Page
 from run_agentic.domain.errors import ExecutionNotFoundError
 from run_agentic.domain.executions import ExecutionQuery, ExecutionRecord
+from run_agentic.domain.llm import AttemptRecord
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,10 @@ class ExecutionHistoryService:
         if record is None:
             raise ExecutionNotFoundError
         return record
+
+    async def get_attempts(self, execution_id: UUID) -> tuple[AttemptRecord, ...]:
+        """Ordered attempts of one execution (empty for non-LLM executions)."""
+        return await self._history.get_attempts(execution_id)
 
 
 @dataclass(frozen=True, slots=True)

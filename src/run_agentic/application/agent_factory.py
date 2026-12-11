@@ -8,8 +8,13 @@ provider at the composition root; the execution engine never needs to know about
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 
-from run_agentic.application.ports import AgentRuntime, RuntimeDescriptor, RuntimeProvider
-from run_agentic.domain.agent_registry import Agent, AgentVersion
+from run_agentic.application.ports import (
+    AgentRuntime,
+    PublishValidatingRuntimeProvider,
+    RuntimeDescriptor,
+    RuntimeProvider,
+)
+from run_agentic.domain.agent_registry import Agent, AgentConfig, AgentVersion
 from run_agentic.domain.errors import (
     DuplicateRegistrationError,
     ErrorIssue,
@@ -46,6 +51,12 @@ class AgentFactory:
     def validate_runtime_config(self, runtime_type: str, runtime_config: JsonObject) -> None:
         """Raise a standardized error if the type is unsupported or its config is invalid."""
         self._provider(runtime_type).validate_config(runtime_config)
+
+    def validate_for_publish(self, runtime_type: str, config: AgentConfig) -> None:
+        """Run the provider's optional publish-only checks, if it has any."""
+        provider = self._provider(runtime_type)
+        if isinstance(provider, PublishValidatingRuntimeProvider):
+            provider.validate_for_publish(config)
 
     def create_runtime(self, agent: Agent, version: AgentVersion) -> AgentRuntime:
         """Create a stateless runtime bound to the given immutable version snapshot."""

@@ -94,11 +94,14 @@ def test_responses_expose_no_inputs_outputs_or_internals(harness: Harness) -> No
     text = harness.client.get(f"{API}/executions").text
     assert "SENTINEL-VALUE" not in text
     item = harness.client.get(f"{API}/executions").json()["items"][0]
-    assert set(item) == {
+    m3_fields = {
         "execution_id", "correlation_id", "agent_id", "agent_key", "version", "version_id",
         "runtime_type", "status", "started_at", "completed_at", "duration_ms", "usage",
         "error_code",
     }  # fmt: skip
+    llm_fields = {"usage_status", "model", "attempt_count", "cost", "attempts"}  # added in M4
+    assert set(item) == m3_fields | llm_fields  # additive: every M3 field is still present
+    assert all(item[name] is None for name in llm_fields)  # a Python run is not an LLM run
 
 
 def test_the_m1_mock_endpoint_is_not_recorded(harness: Harness) -> None:

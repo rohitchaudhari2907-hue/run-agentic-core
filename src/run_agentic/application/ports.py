@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 from run_agentic.domain.agent_registry import (
@@ -20,6 +20,13 @@ from run_agentic.domain.agents import AgentDefinition, AgentInput, AgentResult, 
 from run_agentic.domain.errors import ErrorIssue
 from run_agentic.domain.executions import ExecutionOutcome, ExecutionQuery, ExecutionRecord
 from run_agentic.domain.json_types import JsonObject, JsonValue
+from run_agentic.domain.llm import (
+    AttemptRecord,
+    LlmRequest,
+    LlmResponse,
+    ModelRef,
+    ProviderCapabilities,
+)
 
 
 class AgentRuntime(Protocol):
@@ -66,6 +73,20 @@ class RuntimeProvider(Protocol):
         """Raise ``InvalidAgentConfigurationError`` (or a more specific error) if invalid."""
 
     def create_runtime(self, agent: Agent, version: AgentVersion) -> AgentRuntime: ...
+
+
+@runtime_checkable
+class PublishValidatingRuntimeProvider(Protocol):
+    """Optional extension of :class:`RuntimeProvider` (M4): extra checks run only at publish.
+
+    Draft saves call ``validate_config`` only, so drafts can be authored before a route is
+    enabled. Publication additionally calls ``validate_for_publish`` with the complete
+    configuration (for example to check the operator allowlist and the output schema). Providers
+    that do not implement it are unaffected, so host-supplied providers stay compatible.
+    """
+
+    def validate_for_publish(self, config: AgentConfig) -> None:
+        """Raise ``InvalidAgentConfigurationError`` (locations relative to ``runtime_config``)."""
 
 
 class CompiledSchema(Protocol):
@@ -180,7 +201,27 @@ class ExecutionHistoryRepository(Protocol):
         """Store a new RUNNING record. Fails if the ID exists or capacity is exhausted."""
 
     async def record_finished(self, execution_id: UUID, outcome: ExecutionOutcome) -> bool:
-        """RUNNING -> terminal (compare-and-swap). ``False`` if missing or already terminal."""
+        """RUNNING -> terminal (compare-and-swap). ``False`` if missing or already terminal.
+
+        ``outcome.attempts`` are stored in the **same atomic step** as the terminal state, resolving
+        any attempt announced earlier. Only the winner of the compare-and-swap writes attempts, so
+        repeated or racing finalisation can never duplicate an attempt or its usage.
+        """
+
+    async def record_attempt_started(
+        self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
+    ) -> bool:
+        """Durably announce, **before the provider is called**, that attempt ``number`` is about
+        to be dispatched (state ``in_flight``). Own short transaction; idempotent per attempt.
+
+        Returns ``False`` if the execution is unknown or no longer RUNNING (for example it was
+        reconciled): the caller must then not dispatch. After this returns ``True`` and the
+        process dies, history still shows that a call *may* have been sent: it is resolved as
+        ``outcome_unknown`` by reconciliation, never as "not dispatched" and never replayed.
+        """
+
+    async def get_attempts(self, execution_id: UUID) -> tuple[AttemptRecord, ...]:
+        """Attempts of one execution in attempt order (empty for non-LLM or unknown executions)."""
 
     async def get(self, execution_id: UUID) -> ExecutionRecord | None: ...
 
@@ -212,3 +253,27 @@ class ReadinessProbe(Protocol):
     """Verifies that the selected repository backend is usable. Must not expose internals."""
 
     async def check(self) -> ReadinessReport: ...
+
+
+# --- M4: LLM gateway ports ------------------------------------------------------------------
+
+
+class LlmProviderClient(Protocol):
+    """One model provider (OpenAI, Anthropic, Bedrock, the offline fake ...).
+
+    ``invoke`` performs **exactly one** provider request: SDK-level retries must be disabled,
+    because the gateway owns retries (ADR-0017). Failures are raised as classified
+    :class:`~run_agentic.domain.llm.LlmProviderError`; ``CancelledError`` must propagate.
+    Implementations never log request or response content and never expose credentials.
+    """
+
+    provider: str
+    capabilities: ProviderCapabilities
+
+    def is_configured(self) -> bool:
+        """True if credentials are available. Must not reveal them or perform network I/O."""
+
+    def check_output_schema(self, schema: JsonObject, *, strict: bool) -> tuple[ErrorIssue, ...]:
+        """Sanitised problems that stop this provider from enforcing ``schema``; empty if ok."""
+
+    async def invoke(self, request: LlmRequest) -> LlmResponse: ...
