@@ -20,6 +20,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Final
 
 from run_agentic.domain.credential_text import looks_like_credential
@@ -32,11 +33,20 @@ from run_agentic.domain.llm import (
     PROVIDER_PATTERN,
     ModelRef,
 )
+from run_agentic.domain.prompts import (
+    MAX_TEMPLATE_CHARS,
+    MAX_VARIABLES,
+    PROMPT_KEY_PATTERN,
+    VARIABLE_NAME_PATTERN,
+    PromptRef,
+    ScalarValue,
+)
 
 LLM_CONFIG_VERSION: Final = 1
 MAX_INSTRUCTIONS_CHARS: Final = 8000
 MAX_FALLBACKS: Final = 2
 MAX_AGENT_ATTEMPTS: Final = 3
+MAX_PROMPT_VERSION: Final = 1_000_000
 DEFAULT_AGENT_ATTEMPTS: Final = 2
 STRUCTURED_OUTPUT_MODES: Final = ("strict", "validated")
 _COST_PATTERN: Final = re.compile(r"^\d{1,6}(\.\d{1,6})?$")
@@ -51,13 +61,34 @@ _MODEL_REF_SCHEMA: Final[JsonObject] = {
     "additionalProperties": False,
 }
 
+_PROMPT_REF_SCHEMA: Final[JsonObject] = {
+    "type": "object",
+    "description": (
+        "Exact pin of a published prompt version (M5). `variables` binds constants to the "
+        "prompt's declared variables; execution input never enters the system role."
+    ),
+    "properties": {
+        "key": {"type": "string", "minLength": 2, "maxLength": 63},
+        "version": {"type": "integer", "minimum": 1},
+        "variables": {"type": "object"},
+    },
+    "required": ["key", "version"],
+    "additionalProperties": False,
+}
+
 RUNTIME_CONFIG_SCHEMA: Final[JsonObject] = {
     "type": "object",
     "properties": {
         "llm_config_version": {"const": LLM_CONFIG_VERSION},
         "model": _MODEL_REF_SCHEMA,
         "fallbacks": {"type": "array", "items": _MODEL_REF_SCHEMA, "maxItems": MAX_FALLBACKS},
-        "instructions": {"type": "string", "minLength": 1, "maxLength": MAX_INSTRUCTIONS_CHARS},
+        "instructions": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_INSTRUCTIONS_CHARS,
+            "description": "Inline system instructions. Exactly one of `instructions` or `prompt`.",
+        },
+        "prompt": _PROMPT_REF_SCHEMA,
         "structured_output": {"enum": list(STRUCTURED_OUTPUT_MODES)},
         "generation": {
             "type": "object",
@@ -77,7 +108,7 @@ RUNTIME_CONFIG_SCHEMA: Final[JsonObject] = {
             "additionalProperties": False,
         },
     },
-    "required": ["llm_config_version", "model", "instructions", "generation"],
+    "required": ["llm_config_version", "model", "generation"],
     "additionalProperties": False,
 }
 
@@ -110,6 +141,8 @@ class LlmAgentConfig:
     temperature: float | None
     max_attempts: int
     max_cost_micros: int | None
+    prompt: PromptRef | None = None
+    """M5: the pinned prompt. ``instructions`` is then empty until the runtime renders the pin."""
 
     @property
     def routes(self) -> tuple[ModelRef, ...]:
@@ -227,6 +260,9 @@ class _Parser:
             return None
         return value
 
+    def prompt_ref(self, value: object, loc: tuple[str | int, ...]) -> PromptRef | None:
+        return _prompt_ref(self, value, loc)
+
     def model(self, value: object, loc: tuple[str | int, ...]) -> ModelRef | None:
         raw = self.obj(value, loc, {"provider", "name"})
         provider, name = raw.get("provider"), raw.get("name")
@@ -241,6 +277,62 @@ class _Parser:
             self.fail((*loc, "name"), "A valid model name is required.", "invalid")
             ok = False
         return ModelRef(provider, name) if ok else None  # type: ignore[arg-type]
+
+
+def _prompt_ref(p: "_Parser", value: object, loc: tuple[str | int, ...]) -> PromptRef | None:
+    """Shape of a prompt reference (draft-save stage): no registry access, no rendering.
+
+    Reports parent locations for anything user-chosen (constant names and values are never echoed).
+    """
+    raw = p.obj(value, loc, {"key", "version", "variables"})
+    ok = True
+    key = raw.get("key")
+    if not isinstance(key, str) or not PROMPT_KEY_PATTERN.fullmatch(key):
+        p.fail((*loc, "key"), "A valid prompt key is required.", "invalid")
+        ok = False
+    version = raw.get("version")
+    if "version" not in raw:
+        p.fail((*loc, "version"), "Field required.", "missing")
+        ok = False
+    else:
+        ok = p.int_in(version, (*loc, "version"), 1, MAX_PROMPT_VERSION) is not None and ok
+    constants: dict[str, ScalarValue] = {}
+    raw_variables = raw.get("variables", {})
+    if not isinstance(raw_variables, Mapping):
+        p.fail((*loc, "variables"), "Must be an object.", "type_error")
+        ok = False
+    elif len(raw_variables) > MAX_VARIABLES:
+        p.fail((*loc, "variables"), f"At most {MAX_VARIABLES} variables are allowed.", "limit")
+        ok = False
+    else:
+        for name, constant in raw_variables.items():
+            problem = _constant_problem(name, constant)
+            if problem is not None:
+                p.fail((*loc, "variables"), problem[0], problem[1])
+                ok = False
+            else:
+                constants[name] = constant  # type: ignore[assignment]
+    if not ok or not isinstance(key, str) or isinstance(version, bool):
+        return None
+    return PromptRef(key=key, version=int(version), variables=MappingProxyType(constants))  # type: ignore[call-overload]
+
+
+def _constant_problem(name: object, value: object) -> tuple[str, str] | None:
+    if not isinstance(name, str) or not VARIABLE_NAME_PATTERN.fullmatch(name):
+        return ("Variable names must match ^[a-z][a-z0-9_]{0,31}$.", "pattern")
+    if isinstance(value, str):
+        if "\x00" in value:
+            return ("Values must not contain the NUL character (U+0000).", "value_error")
+        if len(value) > MAX_TEMPLATE_CHARS:
+            return (f"String values must be at most {MAX_TEMPLATE_CHARS} characters.", "limit")
+        if looks_like_credential(value):
+            return ("Values must not contain credentials.", "credential_detected")
+        return None
+    if isinstance(value, bool | int):
+        return None
+    if isinstance(value, float) and math.isfinite(value):
+        return None
+    return ("Values must be a string, number or boolean.", "type_error")
 
 
 def parse_llm_config(runtime_config: JsonObject, policy: LlmPolicy) -> LlmAgentConfig:
@@ -258,6 +350,7 @@ def parse_llm_config(runtime_config: JsonObject, policy: LlmPolicy) -> LlmAgentC
             "model",
             "fallbacks",
             "instructions",
+            "prompt",
             "structured_output",
             "generation",
             "limits",
@@ -286,8 +379,15 @@ def parse_llm_config(runtime_config: JsonObject, policy: LlmPolicy) -> LlmAgentC
         if len(set(routes)) != len(routes):
             p.fail(("fallbacks",), "Routes must be distinct.", "duplicate")
 
+    prompt_ref: PromptRef | None = None
     instructions = top.get("instructions")
-    if not isinstance(instructions, str) or not instructions.strip():
+    if "prompt" in top and "instructions" in top:
+        p.fail(("prompt",), "Provide exactly one of 'instructions' or 'prompt'.", "invalid")
+        instructions = ""
+    elif "prompt" in top:
+        prompt_ref = p.prompt_ref(top["prompt"], ("prompt",))
+        instructions = ""
+    elif not isinstance(instructions, str) or not instructions.strip():
         p.fail(("instructions",), "Non-empty text is required.", "invalid")
         instructions = ""
     elif len(instructions) > MAX_INSTRUCTIONS_CHARS:
@@ -375,4 +475,5 @@ def parse_llm_config(runtime_config: JsonObject, policy: LlmPolicy) -> LlmAgentC
         temperature=float(temperature) if temperature is not None else None,
         max_attempts=max_attempts,
         max_cost_micros=max_cost_micros,
+        prompt=prompt_ref,
     )

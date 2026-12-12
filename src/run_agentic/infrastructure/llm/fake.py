@@ -14,6 +14,7 @@ Behaviour is chosen in one of two ways:
   model          behaviour
   ============== =================================================================
   ``echo``       ``{"echo": <input>}``, usage reported (any other name does this too)
+  ``echo-prompt`` like ``echo`` plus the system instructions it received (offline demos)
   ``no-usage``   like ``echo`` but usage is not reported (unknown)
   ``zero-usage`` like ``echo`` but the provider reports a measured 0 input and 0 output tokens
   ``refuse``     refusal
@@ -150,6 +151,11 @@ class FakeLlmProvider:
         prompt = request.instructions + json.dumps(_plain(request.input), sort_keys=True)
         if name == "invalid":
             text = "this is not JSON"
+        elif name == "echo-prompt":
+            text = json.dumps(
+                {"echo": _plain(request.input), "instructions": request.instructions},
+                sort_keys=True,
+            )
         else:
             text = json.dumps({"echo": _plain(request.input)}, sort_keys=True)
         finish = _FINISH.get(name, FinishReason.COMPLETE)

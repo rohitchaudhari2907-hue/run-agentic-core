@@ -1,5 +1,7 @@
 """Conversions between domain objects and API schemas."""
 
+from collections.abc import Mapping
+
 from run_agentic.api.schemas import UsageModel
 from run_agentic.api.schemas_agents import (
     AgentConfigRequest,
@@ -8,6 +10,7 @@ from run_agentic.api.schemas_agents import (
     CostInfo,
     ExecutionConfigResponse,
     ModelInfo,
+    PromptReferenceInfo,
     VersionResponse,
 )
 from run_agentic.api.schemas_executions import AttemptResponse, ExecutionResponse
@@ -139,6 +142,21 @@ def to_execution_response(
         attempts=None if not attempts else [to_attempt_response(a) for a in attempts],
         **model_run_fields(record.model_run),
     )
+
+
+def prompt_reference_info(
+    runtime_type: str, runtime_config: Mapping[str, object]
+) -> PromptReferenceInfo | None:
+    """Key and version of the pinned prompt (``llm`` agents only); never text or constants."""
+    if runtime_type != "llm":
+        return None
+    ref = runtime_config.get("prompt")
+    if not isinstance(ref, Mapping):
+        return None
+    key, version = ref.get("key"), ref.get("version")
+    if isinstance(key, str) and isinstance(version, int) and not isinstance(version, bool):
+        return PromptReferenceInfo(key=key, version=version)
+    return None
 
 
 def model_run_fields(run: ModelRunSummary | None) -> dict[str, object]:

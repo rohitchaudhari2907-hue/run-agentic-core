@@ -234,6 +234,9 @@ class AgentRegistryService:
             self._validate_config(snapshot.agent.runtime_type, current.config)
             try:
                 self._factory.validate_for_publish(snapshot.agent.runtime_type, current.config)
+                await self._factory.avalidate_for_publish(
+                    snapshot.agent.runtime_type, current.config
+                )
             except RunAgenticError as exc:
                 raise _with_prefix(exc, "runtime_config") from None
         published = await self._repository.publish_version(

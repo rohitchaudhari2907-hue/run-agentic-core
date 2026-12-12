@@ -6,6 +6,8 @@ Plugs the :class:`~run_agentic.application.llm_gateway.LlmGateway` into the M2
 policy can only refuse a route, never redirect it.
 """
 
+import dataclasses
+
 from run_agentic.application.llm_config import (
     RUNTIME_CONFIG_SCHEMA,
     LlmAgentConfig,
@@ -13,6 +15,7 @@ from run_agentic.application.llm_config import (
 )
 from run_agentic.application.llm_gateway import LlmGateway
 from run_agentic.application.ports import AgentRuntime, RuntimeDescriptor
+from run_agentic.application.prompt_pins import PromptPinService
 from run_agentic.domain.agent_registry import Agent, AgentConfig, AgentVersion
 from run_agentic.domain.agents import (
     AgentDefinition,
@@ -21,7 +24,10 @@ from run_agentic.domain.agents import (
     ExecutionContext,
     TokenUsage,
 )
-from run_agentic.domain.errors import InvalidAgentConfigurationError
+from run_agentic.domain.errors import (
+    InvalidAgentConfigurationError,
+    PromptRegistryUnavailableError,
+)
 from run_agentic.domain.json_types import JsonObject
 from run_agentic.domain.llm import AttemptLog
 
@@ -29,10 +35,17 @@ from run_agentic.domain.llm import AttemptLog
 class LlmAgentRuntime:
     """Runs one published ``llm`` agent version. Holds no per-execution state."""
 
-    def __init__(self, gateway: LlmGateway, config: LlmAgentConfig, output_schema: JsonObject):
+    def __init__(
+        self,
+        gateway: LlmGateway,
+        config: LlmAgentConfig,
+        output_schema: JsonObject,
+        pins: PromptPinService | None = None,
+    ):
         self._gateway = gateway
         self._config = config
         self._output_schema = output_schema
+        self._pins = pins
 
     async def execute(
         self, definition: AgentDefinition, agent_input: AgentInput, context: ExecutionContext
@@ -41,8 +54,16 @@ class LlmAgentRuntime:
             msg = "LLM agents require structured input."
             raise TypeError(msg)
         log = context.attempts if context.attempts is not None else AttemptLog()
+        config = self._config
+        if config.prompt is not None:
+            if self._pins is None:
+                raise PromptRegistryUnavailableError
+            # Resolved from the pin, never "latest". The rendered text is the system role only;
+            # the gateway budget estimate and request both see it via ``config.instructions``.
+            text = await self._pins.render_pinned(config.prompt)
+            config = dataclasses.replace(config, instructions=text)
         result = await self._gateway.generate(
-            self._config, self._output_schema, agent_input.data, context, log
+            config, self._output_schema, agent_input.data, context, log
         )
         # ``usage`` keeps its M1 meaning for legacy callers; the authoritative usage (which may
         # be unknown) is the execution's AttemptLog summary.
@@ -59,8 +80,9 @@ class LlmAgentRuntime:
 class LlmRuntimeProvider:
     runtime_type = "llm"
 
-    def __init__(self, gateway: LlmGateway) -> None:
+    def __init__(self, gateway: LlmGateway, pins: PromptPinService | None = None) -> None:
         self._gateway = gateway
+        self._pins = pins
 
     def describe(self) -> RuntimeDescriptor:
         providers = self._gateway.configured_providers()
@@ -97,7 +119,18 @@ class LlmRuntimeProvider:
         if issues:
             raise InvalidAgentConfigurationError(details=issues)
 
+    async def avalidate_for_publish(self, config: AgentConfig) -> None:
+        """Publish checks that need the prompt registry (exact pin exists, eligible, renders)."""
+        parsed = self._parse(config.runtime_config)
+        if parsed.prompt is None:
+            return
+        if self._pins is None:
+            raise PromptRegistryUnavailableError
+        issues = await self._pins.new_pin_issues(parsed.prompt)
+        if issues:
+            raise InvalidAgentConfigurationError(details=issues)
+
     def create_runtime(self, agent: Agent, version: AgentVersion) -> AgentRuntime:
         # Only published versions execute, and publication validated this configuration.
         config = self._parse(version.config.runtime_config)
-        return LlmAgentRuntime(self._gateway, config, version.config.output_schema)
+        return LlmAgentRuntime(self._gateway, config, version.config.output_schema, self._pins)

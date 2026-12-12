@@ -65,6 +65,15 @@ class InMemoryPromptRepository:
         summaries = [summarize_prompt(s) for pid in self._prompts if (s := self._snapshot(pid))]
         return query_prompt_summaries(summaries, query)
 
+    async def find_version(self, key: str, number: int) -> tuple[Prompt, PromptVersion] | None:
+        prompt_id = self._keys.get(key)
+        if prompt_id is None:
+            return None
+        version = self._versions[prompt_id].get(number)
+        if version is None:
+            return None
+        return self._prompts[prompt_id], version
+
     def _mutable_prompt(self, prompt_id: UUID) -> Prompt:
         prompt = self._prompts.get(prompt_id)
         if prompt is None:

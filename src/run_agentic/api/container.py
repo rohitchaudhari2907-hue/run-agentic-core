@@ -27,6 +27,7 @@ from run_agentic.application.ports import (
     ReadinessProbe,
     RuntimeProvider,
 )
+from run_agentic.application.prompt_pins import PromptPinService
 from run_agentic.application.prompt_registry import PromptRegistryService
 from run_agentic.application.python_handlers import (
     PythonAgentHandler,
@@ -269,7 +270,12 @@ def build_container(
         [
             MockJsonRuntimeProvider(),
             PythonHandlerRuntimeProvider(handler_registry),
-            LlmRuntimeProvider(gateway),
+            LlmRuntimeProvider(
+                gateway,
+                PromptPinService(
+                    persistence.prompts, max_rendered_chars=settings.prompts_max_rendered_chars
+                ),
+            ),
             *runtime_providers,
         ]
     )

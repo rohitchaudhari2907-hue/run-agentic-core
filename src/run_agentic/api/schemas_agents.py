@@ -163,6 +163,13 @@ class CostInfo(BaseModel):
     price_table: str
 
 
+class PromptReferenceInfo(BaseModel):
+    """The exact prompt version the executed agent version pins (never its text or constants)."""
+
+    key: str
+    version: int
+
+
 class AgentExecuteResponse(BaseModel):
     execution_id: str
     correlation_id: str
@@ -186,6 +193,10 @@ class AgentExecuteResponse(BaseModel):
     attempt_count: int | None = Field(default=None, description="LLM agents only.")
     cost: CostInfo | None = Field(
         default=None, description="LLM agents only; `null` when usage or a price is unknown."
+    )
+    prompt: PromptReferenceInfo | None = Field(
+        default=None,
+        description="Pinned prompt key and version; `null` for agents with inline instructions.",
     )
 
 

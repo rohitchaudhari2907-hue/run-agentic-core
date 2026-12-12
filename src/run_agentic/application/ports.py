@@ -97,6 +97,15 @@ class PublishValidatingRuntimeProvider(Protocol):
         """Raise ``InvalidAgentConfigurationError`` (locations relative to ``runtime_config``)."""
 
 
+@runtime_checkable
+class AsyncPublishValidatingRuntimeProvider(Protocol):
+    """Optional extension (M5): publish-time checks that need I/O, for example resolving the
+    prompt version an agent pins. Runs after :class:`PublishValidatingRuntimeProvider`."""
+
+    async def avalidate_for_publish(self, config: AgentConfig) -> None:
+        """Raise ``InvalidAgentConfigurationError`` (locations relative to ``runtime_config``)."""
+
+
 class CompiledSchema(Protocol):
     """A validated, ready-to-use JSON Schema."""
 
@@ -311,6 +320,11 @@ class PromptRepository(Protocol):
 
     async def list_prompts(self, query: PromptQuery) -> Page[PromptSummary]:
         """Deterministically ordered page of summaries computed from consistent snapshots."""
+
+    async def find_version(self, key: str, number: int) -> tuple[Prompt, PromptVersion] | None:
+        """The prompt with this key and its version ``number`` from one consistent read, or
+        ``None`` if either does not exist. Any status is returned; the caller decides eligibility.
+        """
 
     async def create_draft(
         self,

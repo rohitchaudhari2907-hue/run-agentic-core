@@ -342,6 +342,13 @@ class PromptRenderTooLargeError(RunAgenticError):
     default_message = "The rendered prompt exceeds the allowed size."
 
 
+class PromptPinUnresolvableError(RunAgenticError):
+    """A published agent version pins a prompt version that cannot be used (integrity failure)."""
+
+    code = "PROMPT_PIN_UNRESOLVABLE"
+    default_message = "The prompt pinned by this agent version could not be resolved."
+
+
 class PromptRegistryUnavailableError(PersistenceUnavailableError):
     """The selected storage backend has no prompt storage yet (PostgreSQL before revision 0003)."""
 

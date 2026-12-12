@@ -1,6 +1,6 @@
 # Specification 005 - Prompt and Tool Management (M5)
 
-Status: **in progress.** Phase 0 (documentation) and **Phase 1 (the prompt registry, memory mode only)** are done and verified; M5 as a whole is not complete. Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Phases 2-9 are not implemented. With the PostgreSQL backend the prompt endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until Phase 8 (revision `0003`); agent prompt pinning begins in Phase 2. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
+Status: **in progress.** Phase 0 (documentation), **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (agents pin an exact prompt version)** are done and verified; M5 as a whole is not complete. Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Phases 3-9 are not implemented. With the PostgreSQL backend the prompt endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until Phase 8 (revision `0003`); pinned agents need the prompt registry, so publishing or executing one answers the same 503 until then (inline agents are unaffected). Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
 
 ## 1. Goal and roadmap acceptance
 
@@ -343,3 +343,23 @@ All ten criteria of section 9.1 are met in memory mode. With the PostgreSQL back
 - **Compatibility:** the M2, M3 and M4 test and contract files are byte-identical to v0.4.0 (`git diff v0.4.0` is empty for them); the PostgreSQL integration tests ran against the disposable `run_agentic_test` database and passed; `run_agentic_db` was not touched. No runtime dependency and no migration were added.
 - **Manual walkthrough:** the six Swagger steps (create, render, invalid variable, stale and valid publish, rejected edit) were run against a real server in memory mode and matched the documented statuses.
 - **Limits:** prompts are lost on restart (memory mode); a literal `{{` cannot be written in a template.
+
+## 15. Phase 2 summary (agents pin a prompt version)
+
+- **Configuration:** `runtime_config.prompt = {key, version, variables}` beside `instructions`; exactly one is required (both or neither: 422 `INVALID_AGENT_CONFIGURATION`, at `runtime_config.prompt` or `runtime_config.instructions`). Draft save checks shape only (key pattern, version 1..1,000,000, at most 32 scalar constants, names, no NUL, no credential-like text, 8000-character strings); a draft may reference a prompt that does not exist yet.
+- **Publication** (new optional async provider hook `avalidate_for_publish`; the synchronous `RuntimeProvider` contract is unchanged): the exact key and version must exist, be published and not archived, have no user template (refused as `unsupported` until Phase 3), and render with the bound constants within the cap. Failures are 422 `INVALID_AGENT_CONFIGURATION` with issue types `not_found` (`prompt.key` or `prompt.version`), `not_published`, `archived`, `unsupported`, plus the renderer's `missing`, `extra_forbidden`, `limit` and similar. Issues never contain template text or constant values. Without prompt storage (PostgreSQL before Phase 8): 503 `PROMPT_REGISTRY_UNAVAILABLE`.
+- **Execution:** `LlmAgentRuntime.execute` resolves the pinned version (published or archived; never latest), renders it with the current cap (`PROMPT_RENDER_TOO_LARGE` if exceeded, before any provider call) and hands the text to the unchanged gateway as `instructions`, so the budget estimate and the request both see it. A pin that cannot be resolved (integrity failure) raises `PROMPT_PIN_UNRESOLVABLE`. Execution input stays in the user role; it cannot override a constant of the same name.
+- **Response:** `AgentExecuteResponse.prompt = {key, version}` (null for inline agents); no new history column.
+- **Fake provider:** model `echo-prompt` returns the received instructions (offline demos only).
+- **Verification:** the full suite with `--require-postgres` on `run_agentic_test` and branch coverage: 1906 passed, 3 skipped (opt-in live tests), exit 0, total coverage 97.56%. The four-step proof (provider receives v1, v1, v2, v1; the rejected publication sends no request) runs through the API in `tests/api/test_prompt_pinning_api.py`. One baseline assertion changed: `test_every_baseline_schema_is_unchanged` now allows `AgentExecuteResponse` to gain exactly the optional property `prompt`; all operations and every other schema are still compared exactly.
+- **Temporary restriction at this checkpoint:** a prompt with a `user_template` cannot be pinned (`unsupported`), so that the template is never silently ignored. Phase 3 lifts it.
+- **Real-server walkthrough (memory mode, fake provider):** publish prompt v1 and an agent pinned to it, execute (v1); publish prompt v2, execute (still v1); publish agent v2 pinned to prompt v2, execute (v2); archive prompt v1, execute agent v1 explicitly (v1); publishing a new pin to the archived version is refused (422, `runtime_config.prompt.version` / `archived`). Launch, with every mode set explicitly so that an untracked `.env` cannot change it:
+
+  ```powershell
+  cd D:\RadiQ\AI-Framework\run-agentic-core
+  $env:RUN_AGENTIC_ENVIRONMENT="local"
+  $env:RUN_AGENTIC_REPOSITORY_BACKEND="memory"
+  $env:RUN_AGENTIC_LLM_PROVIDERS="fake"
+  $env:RUN_AGENTIC_LLM_ALLOWED_MODELS="fake:*"
+  .\.venv\Scripts\python.exe -m run_agentic serve
+  ```

@@ -65,6 +65,22 @@ class PromptRepositoryContract:
 
     # --- add and read ---------------------------------------------------------------------
 
+    async def test_find_version_resolves_an_exact_key_and_number(
+        self, repository: PromptRepository
+    ) -> None:
+        prompt, v1 = await seed(repository, "find-me")
+        found = await repository.find_version("find-me", 1)
+        assert found is not None
+        assert found[0].prompt_id == prompt.prompt_id
+        assert found[1].version_id == v1.version_id
+
+    async def test_find_version_is_none_for_unknown_key_or_number(
+        self, repository: PromptRepository
+    ) -> None:
+        await seed(repository, "find-me")
+        assert await repository.find_version("nothing", 1) is None
+        assert await repository.find_version("find-me", 2) is None
+
     async def test_add_and_get_snapshot(self, repository: PromptRepository) -> None:
         prompt, version = await seed(repository)
         snapshot = await repository.get_snapshot(prompt.prompt_id)

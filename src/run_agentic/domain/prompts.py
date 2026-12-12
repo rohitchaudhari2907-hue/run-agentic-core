@@ -17,9 +17,10 @@ callers follow the same rule.
 import math
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Final
 from uuid import UUID
 
@@ -62,6 +63,16 @@ class VariableType(StrEnum):
 
 
 type ScalarValue = str | int | float | bool
+
+
+@dataclass(frozen=True, slots=True)
+class PromptRef:
+    """An exact pin: ``key`` and ``version`` of a prompt, plus the constants bound to its
+    declared variables. Part of an immutable agent version (ADR-0018); there is no ``latest``."""
+
+    key: str
+    version: int
+    variables: Mapping[str, ScalarValue] = field(default_factory=lambda: MappingProxyType({}))
 
 
 # --- template parsing and rendering -------------------------------------------------------
