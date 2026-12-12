@@ -14,7 +14,7 @@ from run_agentic.core.config import Settings
 from run_agentic.main import create_app
 
 BASELINE = Path(__file__).parent / "baseline" / "openapi_v0_4_0.json"
-M5_PATH_PREFIXES = ("/api/v1/prompts",)
+M5_PATH_PREFIXES = ("/api/v1/prompts", "/api/v1/tools")
 
 
 @pytest.fixture(scope="module")
@@ -65,7 +65,9 @@ def test_every_baseline_schema_is_unchanged(
         assert actual == schema, f"schema changed: {name}"
 
 
-def test_only_prompt_paths_were_added(baseline: dict[str, Any], current: dict[str, Any]) -> None:
+def test_only_m5_registry_paths_were_added(
+    baseline: dict[str, Any], current: dict[str, Any]
+) -> None:
     added = set(current["paths"]) - set(baseline["paths"])
     assert added
     assert all(path.startswith(M5_PATH_PREFIXES) for path in added), sorted(added)
@@ -73,10 +75,10 @@ def test_only_prompt_paths_were_added(baseline: dict[str, Any], current: dict[st
         assert set(current["paths"][path]) == set(baseline["paths"][path])
 
 
-def test_the_prompt_tag_was_added_without_removing_any(
+def test_the_registry_tags_were_added_without_removing_any(
     baseline: dict[str, Any], current: dict[str, Any]
 ) -> None:
     before = {tag["name"]: tag for tag in baseline["tags"]}
     after = {tag["name"]: tag for tag in current["tags"]}
     assert before.items() <= after.items()
-    assert "Prompt Registry" in after
+    assert {"Prompt Registry", "Tool Registry"} <= set(after)

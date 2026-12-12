@@ -1,0 +1,19 @@
+import pytest
+from tool_invocation_contract import ToolInvocationContract
+from tool_repository_contract import ToolRepositoryContract
+
+from run_agentic.application.ports import ToolInvocationRepository, ToolRepository
+from run_agentic.infrastructure.in_memory_tool_invocations import InMemoryToolInvocations
+from run_agentic.infrastructure.in_memory_tool_repository import InMemoryToolRepository
+
+
+class TestInMemoryToolRepository(ToolRepositoryContract):
+    @pytest.fixture
+    def repository(self) -> ToolRepository:
+        return InMemoryToolRepository()
+
+
+class TestInMemoryToolInvocations(ToolInvocationContract):
+    @pytest.fixture
+    def invocations(self) -> ToolInvocationRepository:
+        return InMemoryToolInvocations()

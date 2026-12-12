@@ -69,6 +69,14 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.PromptVariableInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.PromptRenderTooLargeError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.PromptRegistryUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    # M5 tool registry (invocation errors reach HTTP through executions from Phase 5)
+    domain_errors.ToolNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.ToolVersionNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.ToolKeyConflictError: HTTPStatus.CONFLICT,
+    domain_errors.ToolIdConflictError: HTTPStatus.CONFLICT,
+    domain_errors.ToolArchivedError: HTTPStatus.CONFLICT,
+    domain_errors.InvalidToolConfigurationError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.ToolRegistryUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
     # AgentOutputInvalidError, AgentExecutionError, PersistenceError, ExecutionIdConflictError
     # and unmapped errors fall back to 500.
 }

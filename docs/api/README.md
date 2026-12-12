@@ -64,3 +64,20 @@ Additive: the prompt endpoints are the only new operations; every v0.4.0 operati
 | `POST .../versions/{n}/render` | Dry-run preview | `{variables}`; any version, drafts included; no provider is called, nothing is stored or logged. 200 `{system, user_text, system_chars, user_chars, variables_used, max_rendered_chars}`; 422 `PROMPT_VARIABLE_INVALID` (details name declared variables only, never values) or `PROMPT_RENDER_TOO_LARGE` (cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`, default 8000, counted in characters; exactly the cap is allowed). |
 
 Template language: `{{name}}` placeholders for declared variables (string, integer, number, boolean) and nothing else. Substitution is single pass, so a value containing `{{other}}` stays literal. `llm` agents pin an exact published version with `runtime_config.prompt = {key, version, variables}` instead of `instructions` (exactly one). `variables` binds the system template's variables; variables used only by `user_template` are read from input fields of the same name, which the agent's `input_schema` must declare with a matching type (required when the variable is). With a user template the rendered text is the user message and the input is not sent. A bad value at execution is 422 `PROMPT_VARIABLE_INVALID` or `PROMPT_RENDER_TOO_LARGE`, before any provider call; the execute response reports `prompt: {key, version}`. A new pin to a draft, archived or unknown version, or one that does not render, is refused at publication (422 `INVALID_AGENT_CONFIGURATION`); already-published agents keep running after the prompt version is archived.
+
+## Tool Registry (M5 Phase 4)
+
+Additive: eleven management operations. **No operation runs a tool**, and agents cannot call tools until Phase 5. Lifecycle, `expected_revision` rules and listing semantics are those of prompts and agents. Storage is **in memory**; with the PostgreSQL backend every tool endpoint except `kinds` answers `503 TOOL_REGISTRY_UNAVAILABLE`.
+
+| Method and path | Purpose | Notes |
+|---|---|---|
+| `POST /api/v1/tools` | Register | 201 + `Location`; body `{key, kind, config:{display_name, description, input_schema, output_schema, side_effect, binding, requires_approval?, timeout_seconds?}}`; creates DRAFT version 1; 409 `TOOL_KEY_CONFLICT`; 422 `INVALID_TOOL_CONFIGURATION`. |
+| `GET /api/v1/tools` | List | `q`, `status`, `key`, `kind`, `sort`, `limit` 1-100, `offset`. |
+| `GET /api/v1/tools/kinds` | What this server offers | `enabled_kinds`, `implemented_kinds`, `python_handlers` (keys), `connections` (empty until Phase 6). |
+| `GET /api/v1/tools/{id}` | One tool | `revision` is the `expected_tool_revision`. |
+| `POST /api/v1/tools/{id}/archive` | Archive tool | Irreversible; 409 `TOOL_ARCHIVED` afterwards. |
+| `GET/POST /api/v1/tools/{id}/versions` | List / create draft | 409 `DRAFT_ALREADY_EXISTS`. |
+| `GET/PUT /api/v1/tools/{id}/versions/{n}` | Read / replace a draft | 409 `VERSION_CONFLICT` or `VERSION_IMMUTABLE`. |
+| `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`. |
+
+`input_schema` must describe an object. `kind` accepts only `python` for now (`rest`, `mcp`: 422 `unsupported`). A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.

@@ -12,7 +12,7 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 | M2 | Agent Management | core | M1 | ✅ |
 | M3 | Persistence and Execution History | core | M1 | ✅ (test-database scope) |
 | M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | 🟨 (v0.4.0 released; live acceptance pending) |
-| M5 | Prompt and Tool Management | core | M2, M3 | 🟨 (Phases 0-1 done: prompt registry in memory mode; tools, prompt pinning and PostgreSQL pending) |
+| M5 | Prompt and Tool Management | core | M2, M3 | 🟨 (Phases 0-4 done in memory mode: prompts, pinning, tool registry and Python tool core; agent tool calls, REST, MCP and PostgreSQL pending) |
 | M6 | Orchestration | core | M2, M3, M4, M5 | ⬜ |
 | M7 | Knowledge and Memory | core | M3, M4 | ⬜ |
 | M8 | Security and Governance | core | M3 (auth foundations start earlier, see below) | ⬜ |
@@ -88,20 +88,20 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 - 🟨 Maximum turns and recursion limits (M4 fixes one turn; recursion limits move to M6)
 
 ## M5 — Prompt and Tool Management (core) 🟨 (specification accepted; branch `feature/m5-prompt-tool-management`)
-**Specification:** [005-prompt-and-tool-management.md](specifications/005-prompt-and-tool-management.md) · ADR-0018 (pinned prompt and tool references), ADR-0019 (tool execution security, invocation records, revision 0003). **Progress:** Phase 0 (specification, ADRs, assumption checks, roadmap and CLAUDE.md sync) **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (llm agents pin an exact prompt version)** are done and verified, as is **Phase 3 (user templates; the three adapters verified offline only)** (Phase 2: 1906 passed, 3 skipped, 97.56% branch coverage on `run_agentic_test`; details in specification 005 sections 14-15). With the PostgreSQL backend the prompt endpoints return 503 `PROMPT_REGISTRY_UNAVAILABLE` until Phase 8; pinned agents also answer 503 there. M5 is not complete: no tool code, no migration `0003` exists yet, so every item below stays 🟨 or ⬜. **Dependencies:** the roadmap requires M2 and M3 only. M5 does **not** depend on M4 live acceptance or on migrating `run_agentic_db`; it is verified on memory and on `run_agentic_test`. Two couplings are tracked: Phase 3 (`user_text`) edits the OpenAI, Anthropic and Bedrock adapters whose live behaviour is unverified (offline verification only), and Phase 8 adds revision `0003`, so a later `run_agentic_db` migration runs through `0003`. Out of M5 by decision: a model-driven tool loop and recursion limits (M6), approval workflows, authentication, roles and tenants (M8), tool traces and metrics (M9), a standalone tool-invoke endpoint, stdio MCP.
+**Specification:** [005-prompt-and-tool-management.md](specifications/005-prompt-and-tool-management.md) · ADR-0018 (pinned prompt and tool references), ADR-0019 (tool execution security, invocation records, revision 0003). **Progress:** Phase 0 (specification, ADRs, assumption checks, roadmap and CLAUDE.md sync) **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (llm agents pin an exact prompt version)** are done and verified, as is **Phase 3 (user templates; the three adapters verified offline only)** (Phase 2: 1906 passed, 3 skipped, 97.56% branch coverage on `run_agentic_test`; details in specification 005 sections 14-15). With the PostgreSQL backend the prompt endpoints return 503 `PROMPT_REGISTRY_UNAVAILABLE` until Phase 8; pinned agents also answer 503 there. **Phase 4 (tool registry, Python tools and invocation core, memory mode)** is done and verified (specification 005 section 17). M5 is not complete: agents cannot call tools yet, REST and MCP tools and migration `0003` do not exist, so every item below stays 🟨 or ⬜. **Dependencies:** the roadmap requires M2 and M3 only. M5 does **not** depend on M4 live acceptance or on migrating `run_agentic_db`; it is verified on memory and on `run_agentic_test`. Two couplings are tracked: Phase 3 (`user_text`) edits the OpenAI, Anthropic and Bedrock adapters whose live behaviour is unverified (offline verification only), and Phase 8 adds revision `0003`, so a later `run_agentic_db` migration runs through `0003`. Out of M5 by decision: a model-driven tool loop and recursion limits (M6), approval workflows, authentication, roles and tenants (M8), tool traces and metrics (M9), a standalone tool-invoke endpoint, stdio MCP.
 
 **Acceptance:** prompts and tools are registered, versioned and referenced by agents; tool arguments and outputs are validated; tool permissions and allowlists are enforced; MCP and REST tools work against test servers.
 
 - 🟨 Prompt Registry; system prompts; prompt variables (verified in memory mode; PostgreSQL storage in Phase 8)
 - 🟨 User prompt templates (Phase 3; verified offline in memory mode, live provider behaviour unverified)
 - 🟨 Prompt versioning; published prompt versions; prompt testing (dry-run render; verified in memory mode; agent pinning done in Phase 2, memory mode)
-- ⬜ Tool Registry
-- ⬜ Python function tools
+- 🟨 Tool Registry (memory mode; PostgreSQL storage in Phase 8)
+- 🟨 Python function tools (registry and invocation core verified; agents cannot call tools until Phase 5)
 - ⬜ REST API tools
 - ⬜ MCP server integrations
-- ⬜ Tool input and output validation
+- 🟨 Tool input and output validation (in the invocation core, Python tools only)
 - ⬜ Tool permissions
-- ⬜ Tool execution policies
+- 🟨 Tool execution policies (enabled kinds, approval refusal, size, count and time limits in the core)
 - ⬜ Treatment of tool output as untrusted content
 
 ## M6 — Orchestration (core)

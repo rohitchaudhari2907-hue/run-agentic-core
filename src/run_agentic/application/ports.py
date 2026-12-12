@@ -35,6 +35,15 @@ from run_agentic.domain.prompts import (
     PromptSummary,
     PromptVersion,
 )
+from run_agentic.domain.tools import (
+    Tool,
+    ToolConfig,
+    ToolInvocationRecord,
+    ToolQuery,
+    ToolSnapshot,
+    ToolSummary,
+    ToolVersion,
+)
 
 
 class AgentRuntime(Protocol):
@@ -362,3 +371,88 @@ class PromptRepository(Protocol):
         self, prompt_id: UUID, *, expected_prompt_revision: int, now: datetime
     ) -> PromptSnapshot:
         """Archive the prompt and all its non-archived versions atomically."""
+
+
+class ToolRepository(Protocol):
+    """Persistence port for tools and their versions (same rules as :class:`PromptRepository`).
+
+    Every method is atomic and checks its preconditions in the same unit of work. Check order in
+    mutators: not found -> tool archived -> lifecycle state -> revision conflict. Implementations
+    store and return immutable objects. State belongs to the repository instance.
+
+    Errors: ``ToolNotFoundError``, ``ToolVersionNotFoundError``, ``ToolArchivedError``,
+    ``VersionImmutableError``, ``InvalidStateTransitionError``, ``VersionConflictError``,
+    ``DraftAlreadyExistsError``, ``ToolKeyConflictError``, ``ToolIdConflictError``.
+    """
+
+    async def add_tool(self, tool: Tool, first_version: ToolVersion) -> None:
+        """Atomically store a new tool and its first (draft) version. Keys and IDs are unique."""
+
+    async def get_snapshot(self, tool_id: UUID) -> ToolSnapshot | None:
+        """Tool plus all versions, read consistently."""
+
+    async def list_tools(self, query: ToolQuery) -> Page[ToolSummary]:
+        """Deterministically ordered page of summaries computed from consistent snapshots."""
+
+    async def find_version(self, key: str, number: int) -> tuple[Tool, ToolVersion] | None:
+        """The tool with this key and its version ``number`` from one consistent read, or
+        ``None`` if either does not exist. Any status is returned; the caller decides eligibility.
+        """
+
+    async def create_draft(
+        self,
+        tool_id: UUID,
+        config: ToolConfig,
+        *,
+        version_id: UUID,
+        expected_tool_revision: int,
+        now: datetime,
+    ) -> ToolVersion:
+        """Allocate the next version number and store a new draft (one draft at a time)."""
+
+    async def update_draft(
+        self,
+        tool_id: UUID,
+        number: int,
+        config: ToolConfig,
+        *,
+        expected_revision: int,
+        now: datetime,
+    ) -> ToolVersion:
+        """Replace the configuration of a draft (compare-and-swap on the version revision)."""
+
+    async def publish_version(
+        self, tool_id: UUID, number: int, *, expected_revision: int, now: datetime
+    ) -> ToolVersion:
+        """DRAFT -> PUBLISHED (compare-and-swap); also bumps the tool revision."""
+
+    async def archive_version(
+        self, tool_id: UUID, number: int, *, expected_revision: int, now: datetime
+    ) -> ToolVersion:
+        """DRAFT or PUBLISHED -> ARCHIVED (compare-and-swap); also bumps the tool revision."""
+
+    async def archive_tool(
+        self, tool_id: UUID, *, expected_tool_revision: int, now: datetime
+    ) -> ToolSnapshot:
+        """Archive the tool and all its non-archived versions atomically."""
+
+
+class ToolInvocationRepository(Protocol):
+    """Record-before-dispatch log of tool calls (ADR-0019). Metadata only, never payloads.
+
+    Records are identified by ``(execution_id, sequence)`` and are resolved exactly once;
+    ``ToolInvocationConflictError`` refuses a second announcement or resolution.
+    """
+
+    async def record_started(self, record: ToolInvocationRecord) -> None:
+        """Durably store an in-flight record. Must succeed before anything is dispatched."""
+
+    async def record_resolved(self, record: ToolInvocationRecord) -> None:
+        """Move an in-flight record to its final outcome."""
+
+    async def record_denied(self, record: ToolInvocationRecord) -> None:
+        """Store a ``not_dispatched`` outcome: a new record, or the resolution of an in-flight
+        one when the caller knows nothing was sent."""
+
+    async def list_for_execution(self, execution_id: str) -> tuple[ToolInvocationRecord, ...]:
+        """The records of one execution, ordered by sequence."""

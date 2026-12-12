@@ -54,6 +54,18 @@ M5_APPROVED_OPERATIONS = {
     ("POST", "/api/v1/prompts/{prompt_id}/versions/{number}/publish"),
     ("POST", "/api/v1/prompts/{prompt_id}/versions/{number}/archive"),
     ("POST", "/api/v1/prompts/{prompt_id}/versions/{number}/render"),
+    # M5 Phase 4: the Tool Registry (management only; there is no invoke operation)
+    ("POST", "/api/v1/tools"),
+    ("GET", "/api/v1/tools"),
+    ("GET", "/api/v1/tools/kinds"),
+    ("GET", "/api/v1/tools/{tool_id}"),
+    ("POST", "/api/v1/tools/{tool_id}/archive"),
+    ("GET", "/api/v1/tools/{tool_id}/versions"),
+    ("POST", "/api/v1/tools/{tool_id}/versions"),
+    ("GET", "/api/v1/tools/{tool_id}/versions/{number}"),
+    ("PUT", "/api/v1/tools/{tool_id}/versions/{number}"),
+    ("POST", "/api/v1/tools/{tool_id}/versions/{number}/publish"),
+    ("POST", "/api/v1/tools/{tool_id}/versions/{number}/archive"),
 }
 
 
@@ -78,9 +90,9 @@ def test_openapi_operations_match_the_approved_plan_exactly(client: TestClient) 
         if method in {"get", "post", "put", "patch", "delete"}
     }
     assert operations == APPROVED_OPERATIONS | M3_APPROVED_OPERATIONS | M5_APPROVED_OPERATIONS
-    # 12 M2 + 2 preserved M1 operations, plus 3 M3 and 11 M5 (Phase 1) operations
-    assert len(operations) == 14 + 3 + 11
-    assert len(spec["paths"]) == 11 + 3 + 8  # distinct URL paths (several carry multiple methods)
+    # 12 M2 + 2 preserved M1 operations, plus 3 M3, 11 prompt and 11 tool operations
+    assert len(operations) == 14 + 3 + 11 + 11
+    assert len(spec["paths"]) == 11 + 3 + 8 + 8  # distinct URL paths
 
 
 def test_error_details_are_bounded(client: TestClient) -> None:

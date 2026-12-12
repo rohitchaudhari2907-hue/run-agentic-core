@@ -17,6 +17,7 @@ from run_agentic.api.v1.router import api_v1_router
 from run_agentic.application.llm_gateway import LlmGateway
 from run_agentic.application.ports import RuntimeProvider
 from run_agentic.application.python_handlers import PythonAgentHandler
+from run_agentic.application.python_tools import PythonTool
 from run_agentic.core.config import Settings
 from run_agentic.core.logging import configure_logging
 from run_agentic.domain.errors import StartupFailedError
@@ -33,6 +34,12 @@ _TAGS = [
         "Storage is in memory (lost on restart) until PostgreSQL support arrives in a later phase.",
     },
     {
+        "name": "Tool Registry",
+        "description": "Register, version, publish and archive tools (M5). Tools cannot be "
+        "invoked over HTTP. Storage is in memory (lost on restart) until PostgreSQL support "
+        "arrives in a later phase.",
+    },
+    {
         "name": "Agent Management",
         "description": "Register, version, publish, archive and execute agents. "
         "State is durable with the PostgreSQL backend and lost on restart in memory mode.",
@@ -44,14 +51,16 @@ def create_app(
     settings: Settings | None = None,
     *,
     python_handlers: Mapping[str, PythonAgentHandler] | None = None,
+    python_tools: Mapping[str, PythonTool] | None = None,
     runtime_providers: Sequence[RuntimeProvider] = (),
     persistence: PersistenceBundle | None = None,
     llm_gateway: LlmGateway | None = None,
 ) -> FastAPI:
     """Build the FastAPI application. Pass ``settings`` explicitly in tests.
 
-    ``python_handlers`` and ``runtime_providers`` are the only way to add custom Python agents and
-    runtime types. They are frozen at startup; there is no HTTP API to register them.
+    ``python_handlers``, ``python_tools`` and ``runtime_providers`` are the only way to add custom
+    Python agents, tool functions and runtime types. They are frozen at startup; there is no HTTP
+    API to register them.
     ``persistence`` lets the host (and tests) supply the repository, execution history and
     readiness probe; by default they are built from ``settings.repository_backend``.
     ``llm_gateway`` lets the host (and tests) supply LLM provider adapters; by default the enabled
@@ -108,6 +117,7 @@ def create_app(
         runtime_providers,
         persistence=persistence,
         llm_gateway=llm_gateway,
+        python_tools=python_tools,
     )
     # Added first so it sits inside CorrelationIdMiddleware (which must be outermost).
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)

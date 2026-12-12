@@ -26,6 +26,8 @@ from run_agentic.application.ports import (
     PromptRepository,
     ReadinessProbe,
     RuntimeProvider,
+    ToolInvocationRepository,
+    ToolRepository,
 )
 from run_agentic.application.prompt_pins import PromptPinService
 from run_agentic.application.prompt_registry import PromptRegistryService
@@ -34,13 +36,23 @@ from run_agentic.application.python_handlers import (
     PythonHandlerRegistry,
     build_frozen_registry,
 )
+from run_agentic.application.python_tools import (
+    PythonTool,
+    PythonToolRegistry,
+    build_frozen_tool_registry,
+)
 from run_agentic.application.readiness import ReadinessService
 from run_agentic.application.schema_cache import CompiledSchemaCache
+from run_agentic.application.tool_invoker import ToolInvokerFactory, ToolPolicy
+from run_agentic.application.tool_registry import ToolRegistryService
 from run_agentic.application.validation_executor import ValidationExecutor
 from run_agentic.core.config import ProviderCredentials, Settings
+from run_agentic.domain.tools import ToolKind
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.infrastructure.in_memory_prompt_repository import InMemoryPromptRepository
+from run_agentic.infrastructure.in_memory_tool_invocations import InMemoryToolInvocations
+from run_agentic.infrastructure.in_memory_tool_repository import InMemoryToolRepository
 from run_agentic.infrastructure.json_schema_validator import JsonSchemaValidatorAdapter
 from run_agentic.infrastructure.llm.price_table import PriceTableError, load_price_table
 from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
@@ -67,6 +79,10 @@ class PersistenceBundle:
     prompts: PromptRepository | None = None
     """M5 prompt storage. ``None`` means the backend has none yet (PostgreSQL until revision
     0003, Phase 8): the prompt endpoints then answer 503 instead of silently using memory."""
+    tools: ToolRepository | None = None
+    """M5 tool storage, with the same rule as ``prompts``."""
+    tool_invocations: ToolInvocationRepository | None = None
+    """M5 record-before-dispatch log. Without it no tool can be invoked."""
 
 
 def build_memory_persistence(settings: Settings) -> PersistenceBundle:
@@ -80,6 +96,8 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         history,
         MemoryReadinessProbe(repository, history),
         prompts=InMemoryPromptRepository(),
+        tools=InMemoryToolRepository(),
+        tool_invocations=InMemoryToolInvocations(settings.memory_execution_history_limit),
     )
 
 
@@ -222,6 +240,10 @@ class Container:
     readiness: ReadinessService
     llm_gateway: LlmGateway | None = None
     prompt_registry: PromptRegistryService | None = None
+    python_tools: PythonToolRegistry | None = None
+    tool_registry: ToolRegistryService | None = None
+    tool_invokers: ToolInvokerFactory | None = None
+    """Creates the per-execution invoker (M5 Phase 5 hands it to Python agent handlers)."""
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -245,6 +267,17 @@ class Container:
                         await self.persistence.aclose()
 
 
+def tool_policy_from_settings(settings: Settings) -> ToolPolicy:
+    return ToolPolicy(
+        enabled_kinds=frozenset(ToolKind(kind) for kind in settings.enabled_tool_kinds),
+        max_argument_bytes=settings.tools_max_argument_bytes,
+        max_result_bytes=settings.tools_max_result_bytes,
+        default_timeout_seconds=settings.tools_default_timeout_seconds,
+        min_invocation_seconds=settings.tools_min_invocation_seconds,
+        max_invocations=settings.tools_max_invocations_per_execution,
+    )
+
+
 def build_container(
     settings: Settings,
     python_handlers: Mapping[str, PythonAgentHandler] | None = None,
@@ -252,6 +285,7 @@ def build_container(
     *,
     persistence: PersistenceBundle | None = None,
     llm_gateway: LlmGateway | None = None,
+    python_tools: Mapping[str, PythonTool] | None = None,
 ) -> Container:
     persistence = persistence or build_persistence(settings)
     gateway = llm_gateway or build_llm_gateway(settings)
@@ -266,6 +300,7 @@ def build_container(
         )
     )
     handler_registry = build_frozen_registry((python_handlers or {}).items())
+    tool_functions = build_frozen_tool_registry(python_tools)
     factory = AgentFactory(
         [
             MockJsonRuntimeProvider(),
@@ -286,18 +321,20 @@ def build_container(
         max_timeout_seconds=settings.execution_timeout_seconds,
     )
     validation_executor = ValidationExecutor(settings.max_concurrent_validations)
+    payload_limits = PayloadLimits(
+        max_bytes=settings.max_payload_bytes,
+        max_depth=settings.max_payload_depth,
+        max_nodes=settings.max_payload_nodes,
+        max_validation_work=settings.max_validation_work,
+    )
+    schema_cache = CompiledSchemaCache(settings.compiled_schema_cache_size)
     executor = ExecuteRegisteredAgentUseCase(
         repository,
         factory,
         validator,
         default_timeout_seconds=settings.execution_timeout_seconds,
-        payload_limits=PayloadLimits(
-            max_bytes=settings.max_payload_bytes,
-            max_depth=settings.max_payload_depth,
-            max_nodes=settings.max_payload_nodes,
-            max_validation_work=settings.max_validation_work,
-        ),
-        cache=CompiledSchemaCache(settings.compiled_schema_cache_size),
+        payload_limits=payload_limits,
+        cache=schema_cache,
         validation_executor=validation_executor,
         history=persistence.history,
         history_write_timeout_seconds=settings.execution_history_write_timeout_seconds,
@@ -324,6 +361,27 @@ def build_container(
                 persistence.prompts, max_rendered_chars=settings.prompts_max_rendered_chars
             )
             if persistence.prompts is not None
+            else None
+        ),
+        python_tools=tool_functions,
+        tool_registry=(
+            ToolRegistryService(persistence.tools, validator, tool_functions)
+            if persistence.tools is not None
+            else None
+        ),
+        tool_invokers=(
+            ToolInvokerFactory(
+                persistence.tools,
+                persistence.tool_invocations,
+                tool_functions,
+                validator,
+                policy=tool_policy_from_settings(settings),
+                payload_limits=payload_limits,
+                cache=schema_cache,
+                validation_executor=validation_executor,
+                write_timeout_seconds=settings.execution_history_write_timeout_seconds,
+            )
+            if persistence.tools is not None and persistence.tool_invocations is not None
             else None
         ),
     )
