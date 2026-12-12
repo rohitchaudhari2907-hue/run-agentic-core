@@ -195,6 +195,9 @@ class Settings(_SecretSafeSettings):
         default="",
         description="Comma-separated tool kinds that may execute (python, rest, mcp). Empty: none.",
     )
+    tools_connections_file: Path | None = Field(
+        default=None, description="JSON file of named tool connections (operator-owned)."
+    )
     tools_max_argument_bytes: int = Field(default=65_536, ge=1, le=1_048_576)
     tools_max_result_bytes: int = Field(default=262_144, ge=1, le=4_194_304)
     tools_default_timeout_seconds: float = Field(default=10.0, gt=0, le=300)

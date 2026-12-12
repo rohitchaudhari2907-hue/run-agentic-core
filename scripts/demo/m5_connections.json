@@ -1,0 +1,14 @@
+{
+  "connections": [
+    {
+      "name": "orders-test",
+      "kind": "rest",
+      "base_url": "http://127.0.0.1:8801",
+      "auth": {
+        "header": "Authorization",
+        "secret_env": "ORDERS_TEST_TOKEN",
+        "prefix": "Bearer "
+      }
+    }
+  ]
+}

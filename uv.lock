@@ -1080,6 +1080,9 @@ openai = [
     { name = "openai" },
     { name = "openai-agents" },
 ]
+rest = [
+    { name = "httpx2" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1096,6 +1099,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.14,<2" },
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.0,<2" },
     { name = "fastapi", specifier = ">=0.166,<1" },
+    { name = "httpx2", marker = "extra == 'rest'", specifier = ">=2.18,<3" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=3.66,<4" },
     { name = "openai-agents", marker = "extra == 'openai'", specifier = ">=0.6,<1" },
@@ -1106,7 +1110,7 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0,<3" },
     { name = "uvicorn", specifier = ">=0.56,<1" },
 ]
-provides-extras = ["anthropic", "bedrock", "openai"]
+provides-extras = ["anthropic", "bedrock", "openai", "rest"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -393,7 +393,9 @@ async def test_a_call_not_yet_dispatched_when_the_handler_returns_is_never_sent(
 
         executor._validate = validating
         async with asyncio.timeout(5):
-            report = await executor.execute(agent, None, {"a": 2, "b": 3}, correlation_id="gated-run-1")
+            report = await executor.execute(
+                agent, None, {"a": 2, "b": 3}, correlation_id="gated-run-1"
+            )
             if released == "after-the-execution":
                 await let_the_call_go()
     assert world.tool.calls == 0
@@ -411,7 +413,9 @@ async def test_a_call_already_dispatched_may_finish_after_the_handler_returns() 
         finish = world.tool.gate = asyncio.Event()  # the function holds until released
         world.tool.gate_at, world.tool.entered = 99, world.handlers.reached
         async with asyncio.timeout(5):
-            report = await executor.execute(agent, None, {"a": 2, "b": 3}, correlation_id="sent-run-1")
+            report = await executor.execute(
+                agent, None, {"a": 2, "b": 3}, correlation_id="sent-run-1"
+            )
             finish.set()
             (result,) = await asyncio.gather(world.handlers.late[0], return_exceptions=True)
     assert world.tool.calls == 1  # sent once, and it ran to completion

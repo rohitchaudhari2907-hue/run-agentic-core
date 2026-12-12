@@ -33,6 +33,10 @@ anthropic = [
 bedrock = [
     "aiobotocore>=2.15,<4",
 ]
+# REST tools call operator-configured connections with `httpx2` (M5 Phase 6, ADR-0019).
+rest = [
+    "httpx2>=2.18,<3",
+]
 
 [dependency-groups]
 dev = [

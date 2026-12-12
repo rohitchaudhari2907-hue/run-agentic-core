@@ -87,6 +87,8 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.ToolOutcomeUnknownError: HTTPStatus.BAD_GATEWAY,
     domain_errors.ToolUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.ToolTimeoutError: HTTPStatus.GATEWAY_TIMEOUT,
+    domain_errors.ToolConnectionUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.ToolRejectedError: HTTPStatus.BAD_GATEWAY,
     # AgentOutputInvalidError, AgentExecutionError, PersistenceError, ExecutionIdConflictError
     # and unmapped errors fall back to 500.
 }

@@ -49,6 +49,14 @@ MAX_DESCRIPTION_LENGTH: Final = 1000
 MAX_TOOL_TIMEOUT_SECONDS: Final = 300.0
 
 
+REST_METHODS: Final = ("GET", "POST", "PUT", "PATCH", "DELETE")
+REST_QUERY_METHODS: Final = ("GET", "DELETE")
+_CONNECTION_NAME: Final = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
+_PATH_PARAMETER: Final = re.compile(r"\{([A-Za-z_][A-Za-z0-9_-]{0,63})\}")
+_PATH_LITERAL: Final = re.compile(r"[A-Za-z0-9._~-]+")
+_SCALAR_TYPES: Final = ("string", "integer", "number", "boolean")
+
+
 class ToolKind(StrEnum):
     PYTHON = "python"
     REST = "rest"
@@ -121,16 +129,102 @@ class ToolConfig:
         object.__setattr__(self, "display_name", name)
 
 
-def binding_issues(kind: ToolKind, binding: Mapping[str, object]) -> list[ErrorIssue]:
+def path_parameter(segment: str) -> str | None:
+    """The argument name if a path segment is exactly one ``{name}``, else ``None``."""
+    match = _PATH_PARAMETER.fullmatch(segment)
+    return None if match is None else match.group(1)
+
+
+def binding_issues(
+    kind: ToolKind, binding: Mapping[str, object], input_schema: Mapping[str, object] | None = None
+) -> list[ErrorIssue]:
     """Shape of a binding for ``kind``. Whether the named target exists is checked at publish."""
-    if kind is not ToolKind.PYTHON:
-        return [ErrorIssue(("kind",), "This tool kind is not implemented yet.", "unsupported")]
+    if kind is ToolKind.PYTHON:
+        return _python_binding_issues(binding)
+    if kind is ToolKind.REST:
+        return _rest_binding_issues(binding, input_schema or {})
+    return [ErrorIssue(("kind",), "This tool kind is not implemented yet.", "unsupported")]
+
+
+def _python_binding_issues(binding: Mapping[str, object]) -> list[ErrorIssue]:
     handler = binding.get("handler")
     if set(binding) != {"handler"} or not isinstance(handler, str):
         return [ErrorIssue(("binding",), "Expected exactly {'handler': <key>}.", "invalid")]
     if not PYTHON_TOOL_KEY_PATTERN.fullmatch(handler):
         return [ErrorIssue(("binding", "handler"), "Invalid handler key.", "pattern")]
     return []
+
+
+def _rest_binding_issues(
+    binding: Mapping[str, object], input_schema: Mapping[str, object]
+) -> list[ErrorIssue]:
+    """A named connection, a method and a relative path: never a URL, host or header."""
+    if set(binding) != {"connection", "method", "path"}:
+        return [
+            ErrorIssue(("binding",), "Expected exactly connection, method and path.", "invalid")
+        ]
+    issues: list[ErrorIssue] = []
+
+    def add(loc: tuple[str | int, ...], msg: str, code: str) -> None:
+        issues.append(ErrorIssue(loc, msg, code))
+
+    connection, method, path = binding["connection"], binding["method"], binding["path"]
+    if not isinstance(connection, str) or not _CONNECTION_NAME.fullmatch(connection):
+        add(("binding", "connection"), "Invalid connection name.", "pattern")
+    if method not in REST_METHODS:
+        add(("binding", "method"), "Must be GET, POST, PUT, PATCH or DELETE.", "invalid")
+    parameters = _path_parameters(path)
+    if parameters is None:
+        add(
+            ("binding", "path"),
+            "A relative path of literal or {name} segments, starting with '/'.",
+            "pattern",
+        )
+    if input_schema.get("additionalProperties") is not False:
+        add(
+            ("input_schema", "additionalProperties"),
+            "Must be false: only declared arguments are sent.",
+            "invalid",
+        )
+    properties = input_schema.get("properties")
+    properties = properties if isinstance(properties, Mapping) else {}
+    required = input_schema.get("required")
+    required_names = set(required) if isinstance(required, list | tuple) else set()
+
+    def scalar(name: str) -> bool:
+        field_schema = properties.get(name)
+        return isinstance(field_schema, Mapping) and field_schema.get("type") in _SCALAR_TYPES
+
+    if any(not scalar(name) or name not in required_names for name in parameters or ()):
+        add(
+            ("binding", "path"),
+            "Each {name} needs a required scalar input property.",
+            "path_parameter",
+        )
+    if method in REST_QUERY_METHODS and not all(scalar(name) for name in properties):
+        add(
+            ("input_schema", "properties"),
+            "GET and DELETE send a query string: every property must be scalar.",
+            "invalid",
+        )
+    return issues
+
+
+def _path_parameters(path: object) -> list[str] | None:
+    """The ``{name}`` parts of a path template, or ``None`` if the template is not acceptable."""
+    if not isinstance(path, str) or not 1 < len(path) <= 512 or not path.startswith("/"):
+        return None
+    segments = path[1:].split("/")
+    names: list[str] = []
+    for index, segment in enumerate(segments):
+        name = path_parameter(segment)
+        if name is not None:
+            names.append(name)
+        elif segment == "" and index == len(segments) - 1:
+            continue  # a trailing slash
+        elif segment in (".", "..") or not _PATH_LITERAL.fullmatch(segment):
+            return None
+    return names
 
 
 @dataclass(frozen=True, slots=True)

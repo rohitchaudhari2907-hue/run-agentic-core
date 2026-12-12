@@ -6,7 +6,7 @@ the first request, and nothing in the HTTP API can modify them.
 """
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 
 from run_agentic.application.agent_factory import AgentFactory
@@ -26,6 +26,7 @@ from run_agentic.application.ports import (
     PromptRepository,
     ReadinessProbe,
     RuntimeProvider,
+    ToolExecutor,
     ToolInvocationRepository,
     ToolRepository,
 )
@@ -48,6 +49,7 @@ from run_agentic.application.tool_pins import ToolPinService
 from run_agentic.application.tool_registry import ToolRegistryService
 from run_agentic.application.validation_executor import ValidationExecutor
 from run_agentic.core.config import ProviderCredentials, Settings
+from run_agentic.domain.tool_connections import ToolConnection
 from run_agentic.domain.tools import ToolKind
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
@@ -59,6 +61,10 @@ from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
 from run_agentic.infrastructure.runtimes.llm import LlmRuntimeProvider
 from run_agentic.infrastructure.runtimes.mock_json import MockJsonRuntimeProvider
 from run_agentic.infrastructure.runtimes.python_handler import PythonHandlerRuntimeProvider
+from run_agentic.infrastructure.tool_connections_file import (
+    ToolConnectionsError,
+    load_tool_connections,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +250,9 @@ class Container:
     tool_registry: ToolRegistryService | None = None
     tool_invokers: ToolInvokerFactory | None = None
     """Creates the per-execution invoker handed to Python agent handlers."""
+    tool_connections: Mapping[str, ToolKind] = field(default_factory=dict)
+    """Names and kinds of the operator's connections (never their addresses)."""
+    tool_executor: ToolExecutor | None = None
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -260,11 +269,36 @@ class Container:
                 self.close()
             finally:
                 try:
+                    if self.tool_executor is not None:
+                        await self.tool_executor.aclose()  # REST tool HTTP client
                     if self.llm_gateway is not None:
                         await self.llm_gateway.aclose()  # provider HTTP clients
                 finally:
                     if self.persistence.aclose is not None:
                         await self.persistence.aclose()
+
+
+def build_tool_connections(
+    settings: Settings,
+) -> tuple[dict[str, ToolConnection], ToolExecutor | None]:
+    """The operator's connections file and, if it names a REST service, the client for it."""
+    if settings.tools_connections_file is None:
+        return {}, None
+    try:
+        connections = load_tool_connections(
+            settings.tools_connections_file, production=settings.environment == "production"
+        )
+    except ToolConnectionsError as error:  # names the setting; holds no file content
+        msg = f"RUN_AGENTIC_TOOLS_CONNECTIONS_FILE: {error}"
+        raise ToolConnectionsError(msg) from None
+    if not any(c.kind is ToolKind.REST for c in connections.values()):
+        return connections, None
+    try:  # imported only here: the base install has no HTTP client
+        from run_agentic.infrastructure.rest_tool_executor import HttpRestExecutor
+    except ImportError:
+        msg = "REST connections need the 'rest' extra: install run-agentic-core[rest]."
+        raise ToolConnectionsError(msg) from None
+    return connections, HttpRestExecutor(connections)
 
 
 def tool_policy_from_settings(settings: Settings) -> ToolPolicy:
@@ -301,6 +335,8 @@ def build_container(
     )
     handler_registry = build_frozen_registry((python_handlers or {}).items())
     tool_functions = build_frozen_tool_registry(python_tools)
+    connections, rest_executor = build_tool_connections(settings)
+    connection_kinds = {name: c.kind for name, c in connections.items()}
     factory = AgentFactory(
         [
             MockJsonRuntimeProvider(),
@@ -339,6 +375,7 @@ def build_container(
         cache=schema_cache,
         validation_executor=validation_executor,
         write_timeout_seconds=settings.execution_history_write_timeout_seconds,
+        rest_executor=rest_executor,
     )
     executor = ExecuteRegisteredAgentUseCase(
         repository,
@@ -378,9 +415,13 @@ def build_container(
         ),
         python_tools=tool_functions,
         tool_registry=(
-            ToolRegistryService(persistence.tools, validator, tool_functions)
+            ToolRegistryService(
+                persistence.tools, validator, tool_functions, connections=connection_kinds
+            )
             if persistence.tools is not None
             else None
         ),
         tool_invokers=tool_invokers,
+        tool_connections=connection_kinds,
+        tool_executor=rest_executor,
     )

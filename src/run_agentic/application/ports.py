@@ -1,6 +1,6 @@
 """Ports (interfaces) that infrastructure adapters implement."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
@@ -459,3 +459,44 @@ class ToolInvocationRepository(Protocol):
 
     async def list_calls(self, execution_id: str) -> tuple[ToolInvocationRecord, ...]:
         """The records of one execution, ordered by sequence."""
+
+
+# --- M5: tool executors ---------------------------------------------------------------------
+
+
+class ToolTransportSignal(Exception):
+    """What an executor can prove about a failed call. Any other exception is unknown."""
+
+
+class ToolNotDelivered(ToolTransportSignal):
+    """Positive evidence that nothing was sent."""
+
+
+class ToolAnswerRejected(ToolTransportSignal):
+    """The service answered with a definitive refusal."""
+
+
+class ToolAnswerInvalid(ToolTransportSignal):
+    """The service answered, but the answer is unusable. ``size`` is the bytes seen, if any."""
+
+    def __init__(self, size: int | None) -> None:
+        super().__init__()
+        self.size = size
+
+
+class PreparedToolCall(Protocol):
+    async def send(
+        self, *, timeout_seconds: float, max_result_bytes: int, may_send: Callable[[], bool]
+    ) -> object:
+        """Send once. ``may_send`` is asked again immediately before anything is written."""
+
+
+class ToolExecutor(Protocol):
+    """Calls tools of one remote kind through operator-configured connections."""
+
+    def is_usable(self, binding: JsonObject) -> bool: ...
+
+    def prepare(self, config: ToolConfig, arguments: JsonObject) -> PreparedToolCall:
+        """Map arguments to a call without sending. Raises ``ToolInputInvalidError``."""
+
+    async def aclose(self) -> None: ...

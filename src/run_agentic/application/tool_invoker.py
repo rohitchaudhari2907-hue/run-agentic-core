@@ -16,7 +16,7 @@ Arguments and results are never logged, recorded or put in an error.
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import count
@@ -26,8 +26,12 @@ from run_agentic.application.limits import PayloadLimits
 from run_agentic.application.ports import (
     CompiledSchema,
     SchemaValidator,
+    ToolAnswerInvalid,
+    ToolExecutor,
     ToolInvocationRepository,
+    ToolNotDelivered,
     ToolRepository,
+    ToolTransportSignal,
 )
 from run_agentic.application.python_tools import PythonTool, PythonToolRegistry
 from run_agentic.application.schema_cache import CompiledSchemaCache, SchemaKind
@@ -38,6 +42,7 @@ from run_agentic.domain.errors import (
     PersistenceUnavailableError,
     RunAgenticError,
     ToolApprovalRequiredError,
+    ToolConnectionUnavailableError,
     ToolInputInvalidError,
     ToolKindDisabledError,
     ToolLimitExceededError,
@@ -46,12 +51,12 @@ from run_agentic.domain.errors import (
     ToolOutcomeUnknownError,
     ToolOutputInvalidError,
     ToolRegistryUnavailableError,
+    ToolRejectedError,
     ToolTimeoutError,
     ToolUnavailableError,
 )
 from run_agentic.domain.json_types import (
     JsonLimits,
-    JsonObject,
     JsonValue,
     JsonValueError,
     count_nodes,
@@ -111,7 +116,9 @@ class ToolInvokerFactory:
         validation_executor: ValidationExecutor,
         write_timeout_seconds: float = 2.0,
         clock: Callable[[], datetime] = utc_now,
+        rest_executor: ToolExecutor | None = None,
     ) -> None:
+        self.rest_executor = rest_executor
         self.tools = tools
         self.invocations = invocations
         self.python_tools = python_tools
@@ -171,7 +178,7 @@ class ToolInvoker:
             announced_at=self._shared.clock(),
         )
         try:
-            record, version, handler, frozen = await self._authorise(record, key, arguments)
+            record, version, call = await self._authorise(record, key, arguments)
             if self._closed:  # the handler returned while this call was being checked
                 raise _Denied(record, ToolNotPermittedError(_ENDED))
             self._time_slice(version)
@@ -191,13 +198,13 @@ class ToolInvoker:
         except ToolTimeoutError as error:
             await self._deny(record, error)
             raise
-        return await self._dispatch(record, version, handler, frozen, seconds)
+        return await self._dispatch(record, version, call, seconds)
 
     # --- before dispatch ------------------------------------------------------------------
 
     async def _authorise(
         self, record: ToolInvocationRecord, key: str, arguments: Mapping[str, object]
-    ) -> tuple[ToolInvocationRecord, ToolVersion, PythonTool, JsonObject]:
+    ) -> tuple[ToolInvocationRecord, ToolVersion, "_Send"]:
         policy = self._shared.policy
         pinned = self._allowed.get(key) if isinstance(key, str) else None
         if pinned is None:
@@ -218,13 +225,16 @@ class ToolInvoker:
         )
         if tool.kind not in policy.enabled_kinds:
             raise _Denied(record, ToolKindDisabledError())
-        handler = (
-            self._shared.python_tools.get(str(config.binding.get("handler")))
-            if tool.kind is ToolKind.PYTHON
-            else None
-        )
-        if handler is None:
-            raise _Denied(record, ToolUnavailableError())
+        handler: PythonTool | None = None
+        executor = self._shared.rest_executor if tool.kind is ToolKind.REST else None
+        if tool.kind is ToolKind.REST:
+            if executor is None or not executor.is_usable(config.binding):
+                raise _Denied(record, ToolConnectionUnavailableError())
+        else:
+            if tool.kind is ToolKind.PYTHON:
+                handler = self._shared.python_tools.get(str(config.binding.get("handler")))
+            if handler is None:
+                raise _Denied(record, ToolUnavailableError())
         if config.requires_approval:
             raise _Denied(record, ToolApprovalRequiredError())
         if record.sequence > policy.max_invocations:
@@ -249,7 +259,27 @@ class ToolInvoker:
             details = [ErrorIssue(("arguments", *i.loc), i.msg, i.type) for i in issues]
             raise _Denied(record, ToolInputInvalidError(details=details))
         assert isinstance(frozen, Mapping)  # noqa: S101 - checked above
-        return record, version, handler, frozen
+        if executor is None:
+            assert handler is not None  # noqa: S101 - one of the two exists
+            function = handler
+
+            async def call_function(seconds: float) -> object:
+                return await function(frozen)
+
+            return record, version, call_function
+        try:
+            prepared = executor.prepare(config, frozen)
+        except ToolInputInvalidError as error:
+            raise _Denied(record, error) from None
+
+        async def call_service(seconds: float) -> object:
+            return await prepared.send(
+                timeout_seconds=seconds,
+                max_result_bytes=policy.max_result_bytes,
+                may_send=lambda: not self._closed,
+            )
+
+        return record, version, call_service
 
     def _compiled(self, version: ToolVersion, kind: SchemaKind) -> CompiledSchema:
         schema = (
@@ -319,10 +349,10 @@ class ToolInvoker:
         self,
         record: ToolInvocationRecord,
         version: ToolVersion,
-        handler: PythonTool,
-        arguments: JsonObject,
+        call: "_Send",
         seconds: float,
     ) -> ToolResult:
+        unsent = record
         record = replace(record, dispatched=True)
         started = time.monotonic()
 
@@ -343,7 +373,26 @@ class ToolInvoker:
             scope = asyncio.timeout(seconds)
             try:
                 async with scope:
-                    raw = await handler(arguments)
+                    raw = await call(seconds)
+            except ToolTransportSignal as signal:
+                # Only an executor's evidence counts: a Python function cannot prove anything.
+                if record.kind is ToolKind.PYTHON:
+                    await self._resolve_after_failure(
+                        resolved(InvocationOutcome.OUTCOME_UNKNOWN, unknown)
+                    )
+                    raise ToolOutcomeUnknownError from None
+                if isinstance(signal, ToolNotDelivered):
+                    failure: RunAgenticError = (
+                        ToolNotPermittedError(_ENDED) if self._closed else ToolUnavailableError()
+                    )
+                    await self._deny(unsent, failure)
+                    raise failure from None
+                if isinstance(signal, ToolAnswerInvalid):
+                    raise _BadResult(signal.size) from None
+                await self._resolve_after_failure(
+                    resolved(InvocationOutcome.REJECTED, ToolRejectedError.code)
+                )
+                raise ToolRejectedError from None
             except Exception:
                 # Includes the time slice expiring. The handler's message is never kept.
                 await self._resolve_after_failure(
@@ -442,6 +491,9 @@ def _fields(record: ToolInvocationRecord) -> dict[str, object]:
         "tool_outcome": record.outcome.value if record.outcome else None,
         "error_code": record.error_code,
     }
+
+
+type _Send = Callable[[float], Awaitable[object]]
 
 
 class _Denied(Exception):

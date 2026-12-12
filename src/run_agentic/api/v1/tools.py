@@ -112,7 +112,7 @@ async def list_kinds(catalog: ToolCatalogDep) -> ToolKindsResponse:
         enabled_kinds=list(catalog.enabled_kinds),
         implemented_kinds=list(catalog.implemented_kinds),
         python_handlers=list(catalog.python_handlers),
-        connections=[],
+        connections=list(catalog.connections),
     )
 
 

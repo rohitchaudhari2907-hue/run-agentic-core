@@ -8,7 +8,7 @@ Logging rule: records carry identifiers only; configurations are never logged.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -48,6 +48,7 @@ class ToolCatalog:
     enabled_kinds: tuple[ToolKind, ...]
     implemented_kinds: tuple[ToolKind, ...]
     python_handlers: tuple[str, ...]
+    connections: tuple[str, ...] = ()
 
 
 class ToolRegistryService:
@@ -59,7 +60,9 @@ class ToolRegistryService:
         *,
         clock: Clock = utc_now,
         id_factory: IdFactory = uuid4,
+        connections: Mapping[str, ToolKind] | None = None,
     ) -> None:
+        self._connections = dict(connections or {})
         self._repository = repository
         self._schema_validator = schema_validator
         self._python_tools = python_tools
@@ -68,13 +71,23 @@ class ToolRegistryService:
 
     def _validate(self, kind: ToolKind, config: ToolConfig, *, publishing: bool) -> None:
         """Every problem found in one pass; schemas go through the restricted validator."""
-        issues = binding_issues(kind, config.binding)
+        issues = binding_issues(kind, config.binding, config.input_schema)
         for field_name in ("input_schema", "output_schema"):
             try:
                 self._schema_validator.compile_schema(getattr(config, field_name))
             except InvalidAgentConfigurationError as exc:
                 issues.extend(ErrorIssue((field_name, *i.loc), i.msg, i.type) for i in exc.details)
-        if publishing and not issues:
+        if publishing and not issues and kind is ToolKind.REST:
+            configured = self._connections.get(str(config.binding["connection"]))
+            if configured is not ToolKind.REST:
+                issues.append(
+                    ErrorIssue(
+                        ("binding", "connection"),
+                        "No REST connection has this name.",
+                        "not_configured",
+                    )
+                )
+        if publishing and not issues and kind is ToolKind.PYTHON:
             handler = str(config.binding["handler"])
             if self._python_tools.get(handler) is None:
                 issues.append(

@@ -12,7 +12,7 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 | M2 | Agent Management | core | M1 | ✅ |
 | M3 | Persistence and Execution History | core | M1 | ✅ (test-database scope) |
 | M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | 🟨 (v0.4.0 released; live acceptance pending) |
-| M5 | Prompt and Tool Management | core | M2, M3 | 🟨 (Phases 0-5 done in memory mode: prompts, tools and agents calling pinned Python tools; REST, MCP and PostgreSQL pending) |
+| M5 | Prompt and Tool Management | core | M2, M3 | 🟨 (Phases 0-6 done in memory mode: prompts, tools and agents calling pinned Python and REST tools; MCP and PostgreSQL pending) |
 | M6 | Orchestration | core | M2, M3, M4, M5 | ⬜ |
 | M7 | Knowledge and Memory | core | M3, M4 | ⬜ |
 | M8 | Security and Governance | core | M3 (auth foundations start earlier, see below) | ⬜ |
@@ -88,7 +88,7 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 - 🟨 Maximum turns and recursion limits (M4 fixes one turn; recursion limits move to M6)
 
 ## M5 — Prompt and Tool Management (core) 🟨 (specification accepted; branch `feature/m5-prompt-tool-management`)
-**Specification:** [005-prompt-and-tool-management.md](specifications/005-prompt-and-tool-management.md) · ADR-0018 (pinned prompt and tool references), ADR-0019 (tool execution security, invocation records, revision 0003). **Progress:** Phase 0 (specification, ADRs, assumption checks, roadmap and CLAUDE.md sync) **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (llm agents pin an exact prompt version)** are done and verified, as is **Phase 3 (user templates; the three adapters verified offline only)** (Phase 2: 1906 passed, 3 skipped, 97.56% branch coverage on `run_agentic_test`; details in specification 005 sections 14-15). With the PostgreSQL backend the prompt endpoints return 503 `PROMPT_REGISTRY_UNAVAILABLE` until Phase 8; pinned agents also answer 503 there. **Phase 4 (tool registry, Python tools and invocation core)** and **Phase 5 (agents pin and call tools)** are done and verified in memory mode (specification 005 sections 17-18). M5 is not complete: REST and MCP tools and migration `0003` do not exist, so every item below stays 🟨 or ⬜. **Dependencies:** the roadmap requires M2 and M3 only. M5 does **not** depend on M4 live acceptance or on migrating `run_agentic_db`; it is verified on memory and on `run_agentic_test`. Two couplings are tracked: Phase 3 (`user_text`) edits the OpenAI, Anthropic and Bedrock adapters whose live behaviour is unverified (offline verification only), and Phase 8 adds revision `0003`, so a later `run_agentic_db` migration runs through `0003`. Out of M5 by decision: a model-driven tool loop and recursion limits (M6), approval workflows, authentication, roles and tenants (M8), tool traces and metrics (M9), a standalone tool-invoke endpoint, stdio MCP.
+**Specification:** [005-prompt-and-tool-management.md](specifications/005-prompt-and-tool-management.md) · ADR-0018 (pinned prompt and tool references), ADR-0019 (tool execution security, invocation records, revision 0003). **Progress:** Phase 0 (specification, ADRs, assumption checks, roadmap and CLAUDE.md sync) **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (llm agents pin an exact prompt version)** are done and verified, as is **Phase 3 (user templates; the three adapters verified offline only)** (Phase 2: 1906 passed, 3 skipped, 97.56% branch coverage on `run_agentic_test`; details in specification 005 sections 14-15). With the PostgreSQL backend the prompt endpoints return 503 `PROMPT_REGISTRY_UNAVAILABLE` until Phase 8; pinned agents also answer 503 there. **Phase 4 (tool registry, Python tools and invocation core)** and **Phase 5 (agents pin and call tools)** are done and verified in memory mode (specification 005 sections 17-18), as is **Phase 6 (REST tools through operator-named connections, verified against loopback services only)** (section 19). M5 is not complete: MCP tools and migration `0003` do not exist, so every item below stays 🟨 or ⬜. **Dependencies:** the roadmap requires M2 and M3 only. M5 does **not** depend on M4 live acceptance or on migrating `run_agentic_db`; it is verified on memory and on `run_agentic_test`. Two couplings are tracked: Phase 3 (`user_text`) edits the OpenAI, Anthropic and Bedrock adapters whose live behaviour is unverified (offline verification only), and Phase 8 adds revision `0003`, so a later `run_agentic_db` migration runs through `0003`. Out of M5 by decision: a model-driven tool loop and recursion limits (M6), approval workflows, authentication, roles and tenants (M8), tool traces and metrics (M9), a standalone tool-invoke endpoint, stdio MCP.
 
 **Acceptance:** prompts and tools are registered, versioned and referenced by agents; tool arguments and outputs are validated; tool permissions and allowlists are enforced; MCP and REST tools work against test servers.
 
@@ -97,12 +97,12 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 - 🟨 Prompt versioning; published prompt versions; prompt testing (dry-run render; verified in memory mode; agent pinning done in Phase 2, memory mode)
 - 🟨 Tool Registry (memory mode; PostgreSQL storage in Phase 8)
 - 🟨 Python function tools (agents call pinned tools; verified in memory mode)
-- ⬜ REST API tools
+- 🟨 REST API tools (named connections; verified in memory mode against loopback services, no TLS or remote host)
 - ⬜ MCP server integrations
-- 🟨 Tool input and output validation (Python tools only)
+- 🟨 Tool input and output validation (Python and REST tools)
 - 🟨 Tool permissions (per-agent-version allowlist; no roles or tenants until M8)
 - 🟨 Tool execution policies (enabled kinds, approval refusal, size, count and time limits in the core)
-- ⬜ Treatment of tool output as untrusted content
+- 🟨 Treatment of tool output as untrusted content (size-capped, schema-checked, never logged or stored; no model receives it in M5)
 
 ## M6 — Orchestration (core)
 **Acceptance:** workflows combining sequential, parallel and conditional steps, handoffs and nested workflows run under shared context with timeouts and retries; interrupted runs resume from checkpoints; idempotency keys prevent duplicate side effects. LangGraph is evaluated at the start of this milestone (ADR) and adopted only if justified.

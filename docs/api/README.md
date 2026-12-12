@@ -73,14 +73,25 @@ Additive: eleven management operations. **No operation runs a tool**; only an ag
 |---|---|---|
 | `POST /api/v1/tools` | Register | 201 + `Location`; body `{key, kind, config:{display_name, description, input_schema, output_schema, side_effect, binding, requires_approval?, timeout_seconds?}}`; creates DRAFT version 1; 409 `TOOL_KEY_CONFLICT`; 422 `INVALID_TOOL_CONFIGURATION`. |
 | `GET /api/v1/tools` | List | `q`, `status`, `key`, `kind`, `sort`, `limit` 1-100, `offset`. |
-| `GET /api/v1/tools/kinds` | What this server offers | `enabled_kinds`, `implemented_kinds`, `python_handlers` (keys), `connections` (empty until Phase 6). |
+| `GET /api/v1/tools/kinds` | What this server offers | `enabled_kinds`, `implemented_kinds`, `python_handlers` (keys), `connections` (names only, never addresses). |
 | `GET /api/v1/tools/{id}` | One tool | `revision` is the `expected_tool_revision`. |
 | `POST /api/v1/tools/{id}/archive` | Archive tool | Irreversible; 409 `TOOL_ARCHIVED` afterwards. |
 | `GET/POST /api/v1/tools/{id}/versions` | List / create draft | 409 `DRAFT_ALREADY_EXISTS`. |
 | `GET/PUT /api/v1/tools/{id}/versions/{n}` | Read / replace a draft | 409 `VERSION_CONFLICT` or `VERSION_IMMUTABLE`. |
 | `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`. |
 
-`input_schema` must describe an object. `kind` accepts only `python` for now (`rest`, `mcp`: 422 `unsupported`). A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.
+`input_schema` must describe an object. `kind` accepts `python` and `rest` (`mcp`: 422 `unsupported`). A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.
+
+## REST tools (M5 Phase 6)
+
+Needs the `rest` extra and `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE`, read once at startup:
+
+```json
+{"connections": [{"name": "orders-test", "kind": "rest", "base_url": "http://127.0.0.1:8801",
+  "auth": {"header": "Authorization", "secret_env": "ORDERS_TEST_TOKEN", "prefix": "Bearer "}}]}
+```
+
+A REST `binding` is exactly `{"connection", "method", "path"}`: method `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; a relative path such as `/orders/{order_id}`. The input schema must set `additionalProperties: false`, and each `{name}` must be a required scalar property. Other properties go in the query (`GET`, `DELETE`) or a JSON body. Publication requires the connection to be configured (422 `binding.connection` / `not_configured`). Execution needs `rest` in `RUN_AGENTIC_TOOLS_ENABLED_KINDS`. The service must answer with JSON; redirects and retries are off. Further errors: 502 `TOOL_REJECTED` (the service refused the call), 503 `TOOL_CONNECTION_UNAVAILABLE`. The outcome rules are in specification 005 section 19.
 
 ## Agents calling tools (M5 Phase 5)
 

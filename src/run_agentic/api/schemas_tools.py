@@ -139,4 +139,6 @@ class ToolKindsResponse(BaseModel):
     enabled_kinds: list[ToolKind] = Field(description="Kinds the operator allows to execute.")
     implemented_kinds: list[ToolKind] = Field(description="Kinds this build can register.")
     python_handlers: list[str] = Field(description="Keys registered by the host application.")
-    connections: list[str] = Field(description="Named REST/MCP connections (none yet).")
+    connections: list[str] = Field(
+        description="Names of the operator's connections; never addresses."
+    )

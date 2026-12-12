@@ -443,6 +443,16 @@ class ToolOutcomeUnknownError(RunAgenticError):
     default_message = "The tool call may or may not have completed."
 
 
+class ToolConnectionUnavailableError(RunAgenticError):
+    code = "TOOL_CONNECTION_UNAVAILABLE"
+    default_message = "The tool's connection is not available on this server."
+
+
+class ToolRejectedError(RunAgenticError):
+    code = "TOOL_REJECTED"
+    default_message = "The tool's service refused the call."
+
+
 class ToolInvocationConflictError(PersistenceError):
     """An invocation record was written twice (a programming or integrity error)."""
 
