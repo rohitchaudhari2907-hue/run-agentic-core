@@ -441,18 +441,21 @@ class ToolInvocationRepository(Protocol):
     """Record-before-dispatch log of tool calls (ADR-0019). Metadata only, never payloads.
 
     Records are identified by ``(execution_id, sequence)`` and are resolved exactly once;
-    ``ToolInvocationConflictError`` refuses a second announcement or resolution.
+    ``ToolInvocationConflictError`` refuses a second announcement or resolution. Records belong to
+    an execution in history: none is added once that execution has stopped running, finalising or
+    reconciling it closes unresolved calls as ``outcome_unknown``, and they are never replayed.
     """
 
-    async def record_started(self, record: ToolInvocationRecord) -> None:
-        """Durably store an in-flight record. Must succeed before anything is dispatched."""
+    async def record_call_started(self, record: ToolInvocationRecord) -> bool:
+        """Durably store an in-flight record. ``False`` if the execution is not running: nothing
+        may then be dispatched."""
 
-    async def record_resolved(self, record: ToolInvocationRecord) -> None:
+    async def record_call_resolved(self, record: ToolInvocationRecord) -> None:
         """Move an in-flight record to its final outcome."""
 
-    async def record_denied(self, record: ToolInvocationRecord) -> None:
+    async def record_call_denied(self, record: ToolInvocationRecord) -> bool:
         """Store a ``not_dispatched`` outcome: a new record, or the resolution of an in-flight
-        one when the caller knows nothing was sent."""
+        one when the caller knows nothing was sent. ``False`` if the execution is not running."""
 
-    async def list_for_execution(self, execution_id: str) -> tuple[ToolInvocationRecord, ...]:
+    async def list_calls(self, execution_id: str) -> tuple[ToolInvocationRecord, ...]:
         """The records of one execution, ordered by sequence."""

@@ -1,10 +1,12 @@
 """Builders for tool registry and invocation tests."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from run_agentic.domain.lifecycle import AgentLifecycleStatus
+from run_agentic.application.ports import ExecutionHistoryRepository
+from run_agentic.domain.executions import ExecutionRecord, ExecutionRecordStatus
+from run_agentic.domain.lifecycle import AgentLifecycleStatus, utc_now
 from run_agentic.domain.tools import SideEffect, Tool, ToolConfig, ToolKind, ToolVersion
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -79,4 +81,23 @@ def make_tool_version(
         config=make_tool_config(f"V{number}"),
         created_at=NOW,
         updated_at=NOW,
+    )
+
+
+async def start_execution(history: ExecutionHistoryRepository, execution_id: str) -> None:
+    """Record a RUNNING execution: tool calls can only belong to one."""
+    now = utc_now()
+    await history.record_started(
+        ExecutionRecord(
+            execution_id=UUID(execution_id),
+            correlation_id="correlation-1",
+            agent_id=uuid4(),
+            agent_key="agent-one",
+            version_id=uuid4(),
+            version_number=1,
+            runtime_type="python",
+            status=ExecutionRecordStatus.RUNNING,
+            started_at=now,
+            deadline_at=now + timedelta(seconds=30),
+        )
     )

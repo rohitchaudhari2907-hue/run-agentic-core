@@ -44,6 +44,7 @@ from run_agentic.application.python_tools import (
 from run_agentic.application.readiness import ReadinessService
 from run_agentic.application.schema_cache import CompiledSchemaCache
 from run_agentic.application.tool_invoker import ToolInvokerFactory, ToolPolicy
+from run_agentic.application.tool_pins import ToolPinService
 from run_agentic.application.tool_registry import ToolRegistryService
 from run_agentic.application.validation_executor import ValidationExecutor
 from run_agentic.core.config import ProviderCredentials, Settings
@@ -51,7 +52,6 @@ from run_agentic.domain.tools import ToolKind
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.infrastructure.in_memory_prompt_repository import InMemoryPromptRepository
-from run_agentic.infrastructure.in_memory_tool_invocations import InMemoryToolInvocations
 from run_agentic.infrastructure.in_memory_tool_repository import InMemoryToolRepository
 from run_agentic.infrastructure.json_schema_validator import JsonSchemaValidatorAdapter
 from run_agentic.infrastructure.llm.price_table import PriceTableError, load_price_table
@@ -97,7 +97,7 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         MemoryReadinessProbe(repository, history),
         prompts=InMemoryPromptRepository(),
         tools=InMemoryToolRepository(),
-        tool_invocations=InMemoryToolInvocations(settings.memory_execution_history_limit),
+        tool_invocations=history,  # calls live with their execution
     )
 
 
@@ -243,7 +243,7 @@ class Container:
     python_tools: PythonToolRegistry | None = None
     tool_registry: ToolRegistryService | None = None
     tool_invokers: ToolInvokerFactory | None = None
-    """Creates the per-execution invoker (M5 Phase 5 hands it to Python agent handlers)."""
+    """Creates the per-execution invoker handed to Python agent handlers."""
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -319,6 +319,7 @@ def build_container(
         factory,
         validator,
         max_timeout_seconds=settings.execution_timeout_seconds,
+        tool_pins=ToolPinService(persistence.tools),
     )
     validation_executor = ValidationExecutor(settings.max_concurrent_validations)
     payload_limits = PayloadLimits(
@@ -328,6 +329,17 @@ def build_container(
         max_validation_work=settings.max_validation_work,
     )
     schema_cache = CompiledSchemaCache(settings.compiled_schema_cache_size)
+    tool_invokers = ToolInvokerFactory(
+        persistence.tools,
+        persistence.tool_invocations,
+        tool_functions,
+        validator,
+        policy=tool_policy_from_settings(settings),
+        payload_limits=payload_limits,
+        cache=schema_cache,
+        validation_executor=validation_executor,
+        write_timeout_seconds=settings.execution_history_write_timeout_seconds,
+    )
     executor = ExecuteRegisteredAgentUseCase(
         repository,
         factory,
@@ -338,6 +350,7 @@ def build_container(
         validation_executor=validation_executor,
         history=persistence.history,
         history_write_timeout_seconds=settings.execution_history_write_timeout_seconds,
+        tool_invokers=tool_invokers,
     )
     return Container(
         repository=repository,
@@ -347,7 +360,7 @@ def build_container(
         handler_registry=handler_registry,
         validation_executor=validation_executor,
         persistence=persistence,
-        history=ExecutionHistoryService(persistence.history),
+        history=ExecutionHistoryService(persistence.history, persistence.tool_invocations),
         reconciler=ReconcileStaleExecutionsUseCase(
             persistence.history,
             default_grace_seconds=settings.execution_recovery_grace_seconds,
@@ -369,19 +382,5 @@ def build_container(
             if persistence.tools is not None
             else None
         ),
-        tool_invokers=(
-            ToolInvokerFactory(
-                persistence.tools,
-                persistence.tool_invocations,
-                tool_functions,
-                validator,
-                policy=tool_policy_from_settings(settings),
-                payload_limits=payload_limits,
-                cache=schema_cache,
-                validation_executor=validation_executor,
-                write_timeout_seconds=settings.execution_history_write_timeout_seconds,
-            )
-            if persistence.tools is not None and persistence.tool_invocations is not None
-            else None
-        ),
+        tool_invokers=tool_invokers,
     )

@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
-from typing import Final
+from typing import Final, Literal, Protocol
 from uuid import UUID
 
 from run_agentic.domain.credential_text import looks_like_credential
@@ -24,7 +24,12 @@ from run_agentic.domain.errors import (
     InvalidToolConfigurationError,
     VersionImmutableError,
 )
-from run_agentic.domain.json_types import JsonObject, JsonValueError, freeze_json_object
+from run_agentic.domain.json_types import (
+    JsonObject,
+    JsonValue,
+    JsonValueError,
+    freeze_json_object,
+)
 from run_agentic.domain.lifecycle import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -134,6 +139,23 @@ class ToolRef:
 
     key: str
     version: int
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    """A schema-validated tool answer. Still untrusted data: never instructions or config."""
+
+    data: JsonValue
+    trust: Literal["untrusted"] = "untrusted"
+
+
+class ToolCaller(Protocol):
+    """What a Python agent handler may do with tools: call the ones its version pins."""
+
+    async def invoke(self, key: str, arguments: Mapping[str, object]) -> ToolResult: ...
+
+    def close(self) -> None:
+        """Accept no further call. One already dispatched may still finish."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,3 +370,14 @@ class ToolInvocationRecord:
     @property
     def in_flight(self) -> bool:
         return self.outcome is None
+
+
+def close_unresolved_call(record: ToolInvocationRecord, now: datetime) -> ToolInvocationRecord:
+    """An announced call nobody resolved: it may have reached the tool, and is never replayed."""
+    return replace(
+        record,
+        outcome=InvocationOutcome.OUTCOME_UNKNOWN,
+        dispatched=True,
+        error_code="TOOL_OUTCOME_UNKNOWN",
+        resolved_at=now,
+    )

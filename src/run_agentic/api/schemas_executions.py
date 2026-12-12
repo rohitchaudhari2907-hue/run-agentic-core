@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from run_agentic.api.schemas import UsageModel
-from run_agentic.api.schemas_agents import CostInfo, ModelInfo
+from run_agentic.api.schemas_agents import CostInfo, ModelInfo, ToolCallResponse
 from run_agentic.domain.executions import ExecutionRecordStatus
 from run_agentic.domain.llm import AttemptOutcome
 
@@ -89,6 +89,13 @@ class ExecutionResponse(BaseModel):
         description=(
             "Ordered attempts. Present only on `GET /executions/{id}` and only for LLM "
             "executions; absent in list responses."
+        ),
+    )
+    tool_calls: list[ToolCallResponse] | None = Field(
+        default=None,
+        description=(
+            "Ordered tool calls and refusals. Present only on `GET /executions/{id}` and only "
+            "when there were any."
         ),
     )
 

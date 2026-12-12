@@ -67,7 +67,7 @@ Template language: `{{name}}` placeholders for declared variables (string, integ
 
 ## Tool Registry (M5 Phase 4)
 
-Additive: eleven management operations. **No operation runs a tool**, and agents cannot call tools until Phase 5. Lifecycle, `expected_revision` rules and listing semantics are those of prompts and agents. Storage is **in memory**; with the PostgreSQL backend every tool endpoint except `kinds` answers `503 TOOL_REGISTRY_UNAVAILABLE`.
+Additive: eleven management operations. **No operation runs a tool**; only an agent execution does (below). Lifecycle, `expected_revision` rules and listing semantics are those of prompts and agents. Storage is **in memory**; with the PostgreSQL backend every tool endpoint except `kinds` answers `503 TOOL_REGISTRY_UNAVAILABLE`.
 
 | Method and path | Purpose | Notes |
 |---|---|---|
@@ -81,3 +81,11 @@ Additive: eleven management operations. **No operation runs a tool**, and agents
 | `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`. |
 
 `input_schema` must describe an object. `kind` accepts only `python` for now (`rest`, `mcp`: 422 `unsupported`). A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.
+
+## Agents calling tools (M5 Phase 5)
+
+A `python` agent pins exact published tool versions with `config.tools: [{"key", "version"}]` (optional, one per key, at most 16). Draft save checks the shape; publication requires each pin to be published and not archived (422 `INVALID_AGENT_CONFIGURATION`, `tools.<n>.…`). Archiving later does not stop a published agent. Its handler calls `request.tools.invoke(key, arguments)`; the interface works only during that execution.
+
+The execute response and `GET /api/v1/executions/{id}` report `tool_calls`: `sequence`, `tool_key`, `tool_version`, `kind`, `outcome`, `dispatched`, `error_code`, `duration_ms`, `argument_bytes`, `result_bytes`. Never arguments or results.
+
+A refusal the handler does not catch fails the execution: 403 `TOOL_NOT_PERMITTED` or `TOOL_APPROVAL_REQUIRED`, 409 `TOOL_KIND_DISABLED`, 422 `TOOL_INPUT_INVALID` or `TOOL_LIMIT_EXCEEDED`, 502 `TOOL_OUTPUT_INVALID` or `TOOL_OUTCOME_UNKNOWN`, 503 `TOOL_UNAVAILABLE`, 504 `TOOL_TIMEOUT`. The error body carries `correlation_id` but no execution ID: find the run with `GET /api/v1/executions?agent_id=…&status=failed` and match `correlation_id`.

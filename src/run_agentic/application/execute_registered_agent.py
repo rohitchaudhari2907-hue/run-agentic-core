@@ -25,7 +25,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -39,6 +39,7 @@ from run_agentic.application.ports import (
     SchemaValidator,
 )
 from run_agentic.application.schema_cache import CompiledSchemaCache, SchemaKind
+from run_agentic.application.tool_invoker import ToolInvokerFactory
 from run_agentic.application.validation_executor import ValidationExecutor
 from run_agentic.domain.agent_registry import Agent, AgentVersion, utc_now
 from run_agentic.domain.agents import AgentInput, ExecutionContext, TokenUsage
@@ -51,6 +52,7 @@ from run_agentic.domain.errors import (
     PayloadTooLargeError,
     PersistenceUnavailableError,
     RunAgenticError,
+    ToolRegistryUnavailableError,
 )
 from run_agentic.domain.executions import (
     ERROR_CANCELLED,
@@ -77,6 +79,7 @@ from run_agentic.domain.llm import (
     ModelRef,
     ModelRunSummary,
 )
+from run_agentic.domain.tools import ToolInvocationRecord
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +97,8 @@ class RegisteredExecutionReport:
     duration_ms: float
     model_run: ModelRunSummary | None = None
     """M4: route, attempts, usage and estimated cost of model calls (``None`` without any)."""
+    tool_calls: tuple[ToolInvocationRecord, ...] = ()
+    """M5: calls and refusals of this execution (metadata only)."""
 
 
 class ExecuteRegisteredAgentUseCase:
@@ -110,7 +115,9 @@ class ExecuteRegisteredAgentUseCase:
         history: ExecutionHistoryRepository | None = None,
         history_write_timeout_seconds: float = 2.0,
         clock: Callable[[], datetime] = utc_now,
+        tool_invokers: ToolInvokerFactory | None = None,
     ) -> None:
+        self._tool_invokers = tool_invokers
         self._history = history
         self._history_write_timeout = history_write_timeout_seconds
         self._clock = clock
@@ -153,10 +160,18 @@ class ExecuteRegisteredAgentUseCase:
         }
         record = await self._record_start(agent, version, context, started)
         attempts.set_announcer(self._announcer(record))
+        invoker = None
+        if self._tool_invokers is not None:
+            invoker = self._tool_invokers.create(context, version.config.tools)
+            context = replace(context, tools=invoker)
         deadline = asyncio.timeout(context.remaining_seconds())
         try:
             async with deadline:
-                report, output = await self._run(agent, version, raw_input, context)
+                try:
+                    report, output = await self._run(agent, version, raw_input, context)
+                finally:  # before the outcome is recorded: a retained interface is dead
+                    if invoker is not None:
+                        invoker.close()
         except TimeoutError as exc:
             if deadline.expired():
                 attempts.close_open(AttemptOutcome.TIMED_OUT, ERROR_TIMED_OUT)
@@ -245,7 +260,10 @@ class ExecuteRegisteredAgentUseCase:
             "registered agent execution completed",
             extra={**log_fields, "duration_ms": round(duration_ms, 3)},
         )
-        return RegisteredExecutionReport(agent, version, report, output, duration_ms, model_run)
+        tool_calls = invoker.records if invoker is not None else ()
+        return RegisteredExecutionReport(
+            agent, version, report, output, duration_ms, model_run, tool_calls
+        )
 
     # --- execution history ---------------------------------------------------------------------
 
@@ -408,6 +426,10 @@ class ExecuteRegisteredAgentUseCase:
 
         # asyncio timeouts fire at await points only; never start the runtime past the deadline.
         self._ensure_time_left(context)
+        if version.config.tools and (
+            self._tool_invokers is None or not self._tool_invokers.available
+        ):
+            raise ToolRegistryUnavailableError
         runtime = self._factory.create_runtime(agent, version)
         report = await ExecuteAgentUseCase(runtime).execute(
             version.definition(), AgentInput(data=data), context

@@ -44,7 +44,12 @@ def test_every_baseline_operation_is_unchanged(
 
 
 # Existing schemas that may gain exactly these optional response properties (backward compatible).
-ADDITIVE_OPTIONAL_PROPERTIES = {"AgentExecuteResponse": {"prompt"}}
+ADDITIVE_OPTIONAL_PROPERTIES = {
+    "AgentConfigRequest": {"tools"},
+    "AgentConfigResponse": {"tools"},
+    "AgentExecuteResponse": {"prompt", "tool_calls"},
+    "ExecutionResponse": {"tool_calls"},
+}
 
 
 def test_every_baseline_schema_is_unchanged(
@@ -54,7 +59,7 @@ def test_every_baseline_schema_is_unchanged(
         assert name in current["components"]["schemas"], f"schema removed: {name}"
         actual = current["components"]["schemas"][name]
         if name in ADDITIVE_OPTIONAL_PROPERTIES:
-            # M5 Phase 2: the only permitted change is the named optional (not required) property.
+            # M5 Phases 2 and 5: only the named optional (not required) properties may be new.
             added = ADDITIVE_OPTIONAL_PROPERTIES[name]
             assert set(actual["properties"]) - set(schema["properties"]) == added
             assert not added & set(actual.get("required", []))

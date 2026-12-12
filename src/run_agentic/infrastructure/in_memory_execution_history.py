@@ -1,4 +1,7 @@
-"""Bounded in-memory :class:`ExecutionHistoryRepository` adapter.
+"""Bounded in-memory :class:`ExecutionHistoryRepository` and :class:`ToolInvocationRepository`.
+
+Tool invocation records live with their execution: they are refused once it has stopped running,
+closed as ``outcome_unknown`` when it is finalised or reconciled, and evicted with it.
 
 **Data is lost when the process stops and is not shared between processes.** It exists for tests,
 demonstrations and memory mode; PostgreSQL (M3, later phases) provides the durable adapter that
@@ -27,7 +30,11 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from run_agentic.domain.agent_registry import Page, utc_now
-from run_agentic.domain.errors import ExecutionHistoryCapacityError, ExecutionIdConflictError
+from run_agentic.domain.errors import (
+    ExecutionHistoryCapacityError,
+    ExecutionIdConflictError,
+    ToolInvocationConflictError,
+)
 from run_agentic.domain.executions import (
     ExecutionOutcome,
     ExecutionQuery,
@@ -36,6 +43,11 @@ from run_agentic.domain.executions import (
     page_of,
 )
 from run_agentic.domain.llm import AttemptOutcome, AttemptRecord, ModelRef, close_unresolved
+from run_agentic.domain.tools import (
+    InvocationOutcome,
+    ToolInvocationRecord,
+    close_unresolved_call,
+)
 
 DEFAULT_CAPACITY = 1000
 DEFAULT_PRESSURE_GRACE = timedelta(seconds=300)
@@ -57,6 +69,7 @@ class InMemoryExecutionHistory:
         self._clock = clock
         self._records: OrderedDict[UUID, ExecutionRecord] = OrderedDict()
         self._attempts: dict[UUID, dict[int, AttemptRecord]] = {}
+        self._tool_calls: dict[UUID, dict[int, ToolInvocationRecord]] = {}
         self._evicted = 0
 
     # --- introspection (tests, diagnostics) -------------------------------------------------
@@ -84,6 +97,7 @@ class InMemoryExecutionHistory:
             if not record.is_running:
                 del self._records[execution_id]
                 self._attempts.pop(execution_id, None)
+                self._tool_calls.pop(execution_id, None)
                 self._evicted += 1
                 return True
         return False
@@ -121,7 +135,65 @@ class InMemoryExecutionHistory:
             stored[number] = attempt  # an announced attempt the caller did not resolve
         if not stored:
             del self._attempts[execution_id]
+        self._close_tool_calls(execution_id)
         return True
+
+    # --- tool invocations -------------------------------------------------------------------
+
+    def _running(self, execution_id: str) -> UUID | None:
+        key = _as_uuid(execution_id)
+        record = None if key is None else self._records.get(key)
+        return key if record is not None and record.is_running else None
+
+    async def record_call_started(self, record: ToolInvocationRecord) -> bool:
+        if not record.in_flight:
+            msg = "An announcement is in flight."
+            raise ValueError(msg)
+        key = self._running(record.execution_id)
+        if key is None:
+            return False
+        calls = self._tool_calls.setdefault(key, {})
+        if record.sequence in calls:
+            raise ToolInvocationConflictError
+        calls[record.sequence] = record
+        return True
+
+    async def record_call_resolved(self, record: ToolInvocationRecord) -> None:
+        if record.in_flight:
+            msg = "A resolution has an outcome."
+            raise ValueError(msg)
+        key = _as_uuid(record.execution_id)
+        calls = {} if key is None else self._tool_calls.get(key, {})
+        current = calls.get(record.sequence)
+        if current is None or not current.in_flight:
+            raise ToolInvocationConflictError
+        calls[record.sequence] = record
+
+    async def record_call_denied(self, record: ToolInvocationRecord) -> bool:
+        if record.outcome is not InvocationOutcome.NOT_DISPATCHED:
+            msg = "A denial is not_dispatched."
+            raise ValueError(msg)
+        key = _as_uuid(record.execution_id)
+        current = None if key is None else self._tool_calls.get(key, {}).get(record.sequence)
+        if current is not None and not current.in_flight:
+            raise ToolInvocationConflictError
+        running = self._running(record.execution_id)
+        if running is None:
+            return False
+        self._tool_calls.setdefault(running, {})[record.sequence] = record
+        return True
+
+    async def list_calls(self, execution_id: str) -> tuple[ToolInvocationRecord, ...]:
+        key = _as_uuid(execution_id)
+        calls = {} if key is None else self._tool_calls.get(key, {})
+        return tuple(calls[sequence] for sequence in sorted(calls))
+
+    def _close_tool_calls(self, execution_id: UUID) -> None:
+        calls = self._tool_calls.get(execution_id, {})
+        now = self._clock()
+        for sequence, call in calls.items():
+            if call.in_flight:
+                calls[sequence] = close_unresolved_call(call, now)
 
     async def record_attempt_started(
         self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
@@ -171,6 +243,7 @@ class InMemoryExecutionHistory:
             self._records[execution_id] = record
             if resolved:
                 self._attempts[execution_id] = {a.number: a for a in resolved}
+            self._close_tool_calls(execution_id)
         return len(stale)
 
     async def count_stale(self, grace: timedelta) -> int:
@@ -178,6 +251,13 @@ class InMemoryExecutionHistory:
 
     async def reconcile_stale(self, grace: timedelta) -> int:
         return self._reconcile(grace)
+
+
+def _as_uuid(value: str) -> UUID | None:
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
 
 
 def close_unresolved_items(

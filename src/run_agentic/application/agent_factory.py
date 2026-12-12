@@ -49,6 +49,10 @@ class AgentFactory:
             )
         return provider
 
+    def supports_tools(self, runtime_type: str) -> bool:
+        """Whether agents of this type can call tools (only trusted handlers can, until M6)."""
+        return getattr(self._provider(runtime_type), "supports_tools", False) is True
+
     def validate_runtime_config(self, runtime_type: str, runtime_config: JsonObject) -> None:
         """Raise a standardized error if the type is unsupported or its config is invalid."""
         self._provider(runtime_type).validate_config(runtime_config)

@@ -163,9 +163,9 @@ verified against mocked transports only (`docs/specifications/004-llm-gateway.md
 
 `/api/v1/prompts` registers, versions, publishes and previews prompt templates (`{{variable}}` placeholders, strict single-pass rendering, a size cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`). Prompts are stored **in memory** and lost on restart; with the PostgreSQL backend the prompt endpoints answer 503 until M5 Phase 8 adds revision `0003`. `llm` agents can pin an exact published prompt version via `runtime_config.prompt` (Phase 2), and its `user_template` is rendered from execution input into the user message (Phase 3; live provider behaviour unverified). Contract: [docs/api/README.md](docs/api/README.md); design: [specification 005](docs/specifications/005-prompt-and-tool-management.md).
 
-### Tool Registry (M5, Phase 4)
+### Tools (M5, Phases 4-5)
 
-`/api/v1/tools` registers, versions and publishes tools. Only Python function tools exist so far, supplied by the host with `create_app(python_tools={...})`. Agents cannot call them yet (Phase 5) and there is no invoke endpoint; storage is in memory. To try publication in Swagger (`http://127.0.0.1:8000/docs`) with an `add-numbers` function registered:
+`/api/v1/tools` registers, versions and publishes tools. Only Python function tools exist so far, supplied by the host with `create_app(python_tools={...})`. A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names `python`, and storage is in memory. To try it in Swagger (`http://127.0.0.1:8000/docs`) with a demo tool and handler:
 
 ```powershell
 .venv\Scripts\python.exe scripts\demo\m5_tool_host.py --port 8000

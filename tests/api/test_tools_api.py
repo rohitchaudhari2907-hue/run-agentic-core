@@ -178,7 +178,7 @@ def test_without_tool_storage_the_registry_answers_503() -> None:
     app = create_app(
         make_settings(), persistence=bundle, python_tools={"add-numbers": Untouchable()}
     )
-    assert app.state.container.tool_invokers is None  # nothing can be invoked either
+    assert not app.state.container.tool_invokers.available  # nothing can be invoked either
     with TestClient(app) as api:
         for response in (api.get(BASE), register(api)):
             assert (response.status_code, code(response)) == (503, "TOOL_REGISTRY_UNAVAILABLE")

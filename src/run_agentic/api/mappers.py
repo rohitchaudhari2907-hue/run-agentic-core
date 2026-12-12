@@ -11,6 +11,8 @@ from run_agentic.api.schemas_agents import (
     ExecutionConfigResponse,
     ModelInfo,
     PromptReferenceInfo,
+    ToolCallResponse,
+    ToolPinModel,
     VersionResponse,
 )
 from run_agentic.api.schemas_executions import AttemptResponse, ExecutionResponse
@@ -20,6 +22,7 @@ from run_agentic.domain.agent_registry import AgentConfig, AgentSummary, AgentVe
 from run_agentic.domain.executions import ExecutionRecord
 from run_agentic.domain.json_types import thaw_json
 from run_agentic.domain.llm import AttemptRecord, ModelRunSummary
+from run_agentic.domain.tools import ToolInvocationRecord, ToolRef
 
 
 def to_config_input(config: AgentConfigRequest) -> AgentConfigInput:
@@ -30,6 +33,7 @@ def to_config_input(config: AgentConfigRequest) -> AgentConfigInput:
         output_schema=config.output_schema,
         runtime_config=config.runtime_config,
         timeout_seconds=config.execution.timeout_seconds,
+        tools=tuple(ToolRef(pin.key, pin.version) for pin in config.tools),
     )
 
 
@@ -42,6 +46,7 @@ def to_config_response(config: AgentConfig) -> AgentConfigResponse:
         output_schema=thaw_json(config.output_schema),
         runtime_config=thaw_json(config.runtime_config),
         execution=ExecutionConfigResponse(timeout_seconds=config.execution.timeout_seconds),
+        tools=[ToolPinModel(key=pin.key, version=pin.version) for pin in config.tools],
     )
 
 
@@ -113,8 +118,28 @@ def to_attempt_response(attempt: AttemptRecord) -> AttemptResponse:
     )
 
 
+def to_tool_calls(calls: tuple[ToolInvocationRecord, ...]) -> list[ToolCallResponse] | None:
+    return [
+        ToolCallResponse(
+            sequence=call.sequence,
+            tool_key=call.tool_key,
+            tool_version=call.tool_version,
+            kind=call.kind,
+            outcome=call.outcome,
+            dispatched=call.dispatched,
+            error_code=call.error_code,
+            duration_ms=None if call.duration_ms is None else round(call.duration_ms, 3),
+            argument_bytes=call.argument_bytes,
+            result_bytes=call.result_bytes,
+        )
+        for call in calls
+    ] or None
+
+
 def to_execution_response(
-    record: ExecutionRecord, attempts: tuple[AttemptRecord, ...] | None = None
+    record: ExecutionRecord,
+    attempts: tuple[AttemptRecord, ...] | None = None,
+    tool_calls: tuple[ToolInvocationRecord, ...] = (),
 ) -> ExecutionResponse:
     usage = record.usage
     return ExecutionResponse(
@@ -140,6 +165,7 @@ def to_execution_response(
         ),
         error_code=record.error_code,
         attempts=None if not attempts else [to_attempt_response(a) for a in attempts],
+        tool_calls=to_tool_calls(tool_calls),
         **model_run_fields(record.model_run),
     )
 

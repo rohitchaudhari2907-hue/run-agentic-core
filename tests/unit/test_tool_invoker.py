@@ -6,12 +6,19 @@ how often the tool was reached. There is no HTTP way to invoke a tool.
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from support.tools import ADD_OUTPUT, ARGUMENT_SENTINEL, RESULT_SENTINEL, make_tool_config
+from support.tools import (
+    ADD_OUTPUT,
+    ARGUMENT_SENTINEL,
+    RESULT_SENTINEL,
+    make_tool_config,
+    start_execution,
+)
 
 from run_agentic.application.tool_invoker import ToolInvoker
 from run_agentic.core.config import Settings
@@ -37,7 +44,7 @@ from run_agentic.domain.tools import (
     ToolKind,
     ToolRef,
 )
-from run_agentic.infrastructure.in_memory_tool_invocations import InMemoryToolInvocations
+from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.main import create_app
 
 Outcome = InvocationOutcome
@@ -78,7 +85,7 @@ class Harness:
         assert factory is not None
         self.factory = factory
         records = factory.invocations
-        assert isinstance(records, InMemoryToolInvocations)
+        assert isinstance(records, InMemoryExecutionHistory)
         self.records = records
 
     async def publish(self, key: str = "add-numbers", **config: Any) -> ToolRef:
@@ -87,12 +94,15 @@ class Harness:
         await registry.publish(snapshot.tool.tool_id, 1, expected_revision=1)
         return ToolRef(key, 1)
 
-    def invoker(self, *pins: ToolRef, seconds: float = 5.0) -> tuple[ToolInvoker, ExecutionContext]:
+    async def invoker(
+        self, *pins: ToolRef, seconds: float = 5.0
+    ) -> tuple[ToolInvoker, ExecutionContext]:
         context = ExecutionContext.create(correlation_id="test", timeout_seconds=seconds)
+        await start_execution(self.factory.invocations, context.execution_id)
         return self.factory.create(context, pins), context
 
     async def log(self, context: ExecutionContext) -> tuple[ToolInvocationRecord, ...]:
-        return await self.records.list_for_execution(context.execution_id)
+        return await self.factory.invocations.list_calls(context.execution_id)
 
 
 def summary(records: tuple[ToolInvocationRecord, ...]) -> list[tuple[Any, ...]]:
@@ -104,7 +114,7 @@ def summary(records: tuple[ToolInvocationRecord, ...]) -> list[tuple[Any, ...]]:
 
 async def test_a_valid_call_executes_add_numbers_exactly_once() -> None:
     harness = Harness()
-    invoker, context = harness.invoker(await harness.publish())
+    invoker, context = await harness.invoker(await harness.publish())
     result = await invoker.invoke("add-numbers", {"a": 2, "b": 3})
     assert harness.tool.calls == 1
     assert thaw_json(result.data) == {"sum": 5}
@@ -120,7 +130,7 @@ async def test_a_valid_call_executes_add_numbers_exactly_once() -> None:
 
 async def test_the_announcement_is_stored_before_the_tool_runs() -> None:
     harness = Harness()
-    invoker, context = harness.invoker(await harness.publish())
+    invoker, context = await harness.invoker(await harness.publish())
     seen: list[tuple[Any, ...]] = []
 
     async def look(_: Any) -> object:
@@ -134,7 +144,7 @@ async def test_the_announcement_is_stored_before_the_tool_runs() -> None:
 
 async def test_concurrent_calls_get_distinct_sequence_numbers() -> None:
     harness = Harness()
-    invoker, context = harness.invoker(await harness.publish())
+    invoker, context = await harness.invoker(await harness.publish())
     await asyncio.gather(*(invoker.invoke("add-numbers", {"a": i, "b": 0}) for i in range(3)))
     assert [r.sequence for r in await harness.log(context)] == [1, 2, 3]
     assert harness.tool.calls == 3
@@ -150,7 +160,7 @@ async def test_concurrent_calls_get_distinct_sequence_numbers() -> None:
 )
 async def test_invalid_arguments_call_the_tool_zero_times(arguments: Any) -> None:
     harness = Harness()
-    invoker, context = harness.invoker(await harness.publish())
+    invoker, context = await harness.invoker(await harness.publish())
     with pytest.raises(ToolInputInvalidError):
         await invoker.invoke("add-numbers", arguments)
     assert harness.tool.calls == 0
@@ -178,7 +188,7 @@ async def test_operator_policy_refusals_call_the_tool_zero_times(
     error: type[RunAgenticError],
 ) -> None:
     harness = Harness(**settings)
-    invoker, context = harness.invoker(await harness.publish(**config), seconds=seconds)
+    invoker, context = await harness.invoker(await harness.publish(**config), seconds=seconds)
     with pytest.raises(error):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 0
@@ -188,7 +198,7 @@ async def test_operator_policy_refusals_call_the_tool_zero_times(
 async def test_only_pinned_keys_are_permitted_whether_or_not_they_exist() -> None:
     harness = Harness()
     await harness.publish()
-    invoker, context = harness.invoker()  # this agent version pins nothing
+    invoker, context = await harness.invoker()  # this agent version pins nothing
     for key in ("add-numbers", "no-such-tool", f"not a key {ARGUMENT_SENTINEL}"):
         with pytest.raises(ToolNotPermittedError):
             await invoker.invoke(key, {"a": 1, "b": 2})
@@ -203,7 +213,7 @@ async def test_a_draft_or_missing_pinned_version_is_not_found() -> None:
     harness = Harness()
     registry = harness.container.tool_registry
     await registry.register("draft-tool", ToolKind.PYTHON, make_tool_config())
-    invoker, _ = harness.invoker(ToolRef("draft-tool", 1), ToolRef("ghost", 4))
+    invoker, _ = await harness.invoker(ToolRef("draft-tool", 1), ToolRef("ghost", 4))
     for key in ("draft-tool", "ghost"):
         with pytest.raises(ToolNotFoundError):
             await invoker.invoke(key, {"a": 1, "b": 2})
@@ -214,7 +224,7 @@ async def test_a_function_that_is_no_longer_registered_is_unavailable() -> None:
     harness = Harness()
     pin = await harness.publish()
     harness.factory.python_tools = type(harness.factory.python_tools)()  # restarted without it
-    invoker, context = harness.invoker(pin)
+    invoker, context = await harness.invoker(pin)
     with pytest.raises(ToolUnavailableError):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 0
@@ -226,13 +236,13 @@ async def test_a_function_that_is_no_longer_registered_is_unavailable() -> None:
 async def test_the_per_execution_invocation_limit() -> None:
     harness = Harness(tools_max_invocations_per_execution=2)
     pin = await harness.publish()
-    invoker, _ = harness.invoker(pin)
+    invoker, _ = await harness.invoker(pin)
     await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     with pytest.raises(ToolLimitExceededError):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 2
-    fresh, _ = harness.invoker(pin)  # the bound is per execution
+    fresh, _ = await harness.invoker(pin)  # the bound is per execution
     await fresh.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 3
 
@@ -243,10 +253,10 @@ async def test_an_archived_version_stays_callable_under_current_operator_policy(
     registry = harness.container.tool_registry
     tool_id = (await harness.factory.tools.find_version("add-numbers", 1))[0].tool_id
     await registry.archive_tool(tool_id, expected_tool_revision=2)
-    invoker, _ = harness.invoker(pin)
+    invoker, _ = await harness.invoker(pin)
     assert thaw_json((await invoker.invoke("add-numbers", {"a": 1, "b": 2})).data) == {"sum": 3}
     harness.factory.policy = type(harness.factory.policy)()  # the operator switches tools off
-    again, _ = harness.invoker(pin)
+    again, _ = await harness.invoker(pin)
     with pytest.raises(ToolKindDisabledError):
         await again.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 1
@@ -255,28 +265,28 @@ async def test_an_archived_version_stays_callable_under_current_operator_policy(
 # --- failure to record before dispatch: fail closed ---------------------------------------
 
 
-class Broken(InMemoryToolInvocations):
+class Broken(InMemoryExecutionHistory):
     def __init__(self, *, fail: str, hang: bool = False) -> None:
         super().__init__()
         self.fail = fail
         self.hang = hang
 
-    async def record_started(self, record: ToolInvocationRecord) -> None:
+    async def record_call_started(self, record: ToolInvocationRecord) -> bool:
         if self.fail == "start":
             if self.hang:
                 await asyncio.Event().wait()
             raise PersistenceUnavailableError
-        await super().record_started(record)
+        return await super().record_call_started(record)
 
-    async def record_resolved(self, record: ToolInvocationRecord) -> None:
+    async def record_call_resolved(self, record: ToolInvocationRecord) -> None:
         if self.fail == "resolve":
             raise PersistenceUnavailableError
-        await super().record_resolved(record)
+        await super().record_call_resolved(record)
 
-    async def record_denied(self, record: ToolInvocationRecord) -> None:
+    async def record_call_denied(self, record: ToolInvocationRecord) -> bool:
         if self.fail in ("start", "denial"):
             raise PersistenceUnavailableError
-        await super().record_denied(record)
+        return await super().record_call_denied(record)
 
 
 @pytest.mark.parametrize("hang", [False, True], ids=["refused", "timed-out"])
@@ -284,7 +294,7 @@ async def test_if_the_call_cannot_be_recorded_the_tool_is_not_called(hang: bool)
     harness = Harness(execution_history_write_timeout_seconds=0.1)
     pin = await harness.publish()
     harness.factory.invocations = Broken(fail="start", hang=hang)
-    invoker, _ = harness.invoker(pin)
+    invoker, _ = await harness.invoker(pin)
     with pytest.raises(PersistenceUnavailableError):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 0
@@ -294,7 +304,7 @@ async def test_losing_a_denial_record_still_returns_the_denial() -> None:
     harness = Harness()
     pin = await harness.publish()
     harness.factory.invocations = Broken(fail="denial")
-    invoker, _ = harness.invoker(pin)
+    invoker, _ = await harness.invoker(pin)
     with pytest.raises(ToolInputInvalidError):
         await invoker.invoke("add-numbers", {})
     assert harness.tool.calls == 0
@@ -305,11 +315,11 @@ async def test_an_unrecordable_success_fails_closed_and_stays_in_flight() -> Non
     pin = await harness.publish()
     broken = Broken(fail="resolve")
     harness.factory.invocations = broken
-    invoker, context = harness.invoker(pin)
+    invoker, context = await harness.invoker(pin)
     with pytest.raises(PersistenceUnavailableError):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 1
-    (record,) = await broken.list_for_execution(context.execution_id)
+    (record,) = await broken.list_calls(context.execution_id)
     assert record.in_flight
 
 
@@ -335,7 +345,7 @@ async def _answer(value: object) -> object:
 async def test_invalid_output_is_detected_after_one_call_and_never_retried(result: object) -> None:
     harness = Harness(tools_max_result_bytes=1000)
     harness.tool.behave = lambda _: _answer(result)
-    invoker, context = harness.invoker(await harness.publish())
+    invoker, context = await harness.invoker(await harness.publish())
     with pytest.raises(ToolOutputInvalidError) as caught:
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 1
@@ -352,7 +362,7 @@ async def test_a_raising_tool_is_an_unknown_outcome_and_its_message_is_dropped()
         raise RuntimeError(RESULT_SENTINEL)
 
     harness.tool.behave = boom
-    invoker, context = harness.invoker(await harness.publish(side_effect="write"))
+    invoker, context = await harness.invoker(await harness.publish(side_effect="write"))
     with pytest.raises(ToolOutcomeUnknownError) as caught:
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert harness.tool.calls == 1
@@ -379,7 +389,7 @@ async def test_a_tool_that_exceeds_its_time_slice_is_an_unknown_outcome(swallow:
         return {"sum": 3}
 
     harness.tool.behave = slow
-    invoker, context = harness.invoker(await harness.publish(timeout_seconds=0.1))
+    invoker, context = await harness.invoker(await harness.publish(timeout_seconds=0.1))
     with pytest.raises(ToolOutcomeUnknownError):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert (harness.tool.calls, cancelled) == (1, [True])
@@ -397,7 +407,7 @@ async def test_the_execution_deadline_bounds_the_call() -> None:
 
     harness.tool.behave = slow
     pin = await harness.publish(timeout_seconds=60)
-    invoker, context = harness.invoker(pin, seconds=0.4)
+    invoker, context = await harness.invoker(pin, seconds=0.4)
     with pytest.raises(ToolOutcomeUnknownError):
         await invoker.invoke("add-numbers", {"a": 1, "b": 2})
     assert context.remaining_seconds() > 0  # the reserve was kept back
@@ -413,7 +423,7 @@ async def test_cancellation_propagates_and_records_an_unknown_outcome() -> None:
         return {"sum": 3}
 
     harness.tool.behave = wait
-    invoker, context = harness.invoker(await harness.publish())
+    invoker, context = await harness.invoker(await harness.publish())
     task = asyncio.create_task(invoker.invoke("add-numbers", {"a": 1, "b": 2}))
     await running.wait()
     task.cancel()
@@ -434,7 +444,7 @@ async def test_arguments_and_results_never_reach_logs_errors_or_records(
     caplog.set_level(logging.DEBUG)
     harness = Harness()
     pin = await harness.publish(output_schema=ADD_OUTPUT)
-    invoker, context = harness.invoker(pin)
+    invoker, context = await harness.invoker(pin)
     await invoker.invoke("add-numbers", {"a": 1, "b": 2, "note": ARGUMENT_SENTINEL})
     errors: list[str] = []
     harness.tool.behave = lambda _: _answer({"sum": RESULT_SENTINEL})
@@ -452,3 +462,14 @@ async def test_arguments_and_results_never_reach_logs_errors_or_records(
     assert len(errors) == 3
     assert ARGUMENT_SENTINEL not in haystack
     assert RESULT_SENTINEL not in haystack
+
+
+async def test_a_runaway_loop_cannot_grow_history_without_bound() -> None:
+    harness = Harness(tools_max_invocations_per_execution=2)
+    pin = await harness.publish()
+    invoker, context = await harness.invoker(pin)
+    for _ in range(30):
+        with contextlib.suppress(ToolLimitExceededError):
+            await invoker.invoke("add-numbers", {"a": 1, "b": 2})
+    assert harness.tool.calls == 2
+    assert len(await harness.log(context)) == 8  # four records per allowed call, no more

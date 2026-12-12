@@ -7,6 +7,9 @@ schema; time left. Only then is an in-flight record stored, and only if that suc
 called. The result is size-capped, validated against the output schema and returned as
 **untrusted** data. Nothing is ever retried.
 
+The execution use case closes the invoker when the handler returns; a retained reference cannot
+call anything afterwards, and history refuses announcements for an execution that has ended.
+
 Arguments and results are never logged, recorded or put in an error.
 """
 
@@ -17,7 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import count
-from typing import Final, Literal
+from typing import Final
 
 from run_agentic.application.limits import PayloadLimits
 from run_agentic.application.ports import (
@@ -42,6 +45,7 @@ from run_agentic.domain.errors import (
     ToolNotPermittedError,
     ToolOutcomeUnknownError,
     ToolOutputInvalidError,
+    ToolRegistryUnavailableError,
     ToolTimeoutError,
     ToolUnavailableError,
 )
@@ -61,6 +65,7 @@ from run_agentic.domain.tools import (
     ToolInvocationRecord,
     ToolKind,
     ToolRef,
+    ToolResult,
     ToolVersion,
 )
 
@@ -68,6 +73,8 @@ logger = logging.getLogger(__name__)
 
 _UNRECORDABLE_KEY: Final = "invalid-key"
 _CANCELLED: Final = "EXECUTION_CANCELLED"
+_ENDED: Final = "The execution has ended; its tools can no longer be called."
+_RECORDED_PER_ALLOWED: Final = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,21 +91,17 @@ class ToolPolicy:
     """Time kept back from the execution deadline to validate and record the result."""
 
 
-@dataclass(frozen=True, slots=True)
-class ToolResult:
-    """A schema-validated tool answer. Still untrusted data: never instructions or config."""
-
-    data: JsonValue
-    trust: Literal["untrusted"] = "untrusted"
-
-
 class ToolInvokerFactory:
-    """App-wide collaborators; :meth:`create` scopes permissions to one execution."""
+    """App-wide collaborators; :meth:`create` scopes permissions to one execution.
+
+    ``tools`` and ``invocations`` are ``None`` when the storage backend has neither yet: pinned
+    calls are then unavailable and unpinned ones are still refused.
+    """
 
     def __init__(
         self,
-        tools: ToolRepository,
-        invocations: ToolInvocationRepository,
+        tools: ToolRepository | None,
+        invocations: ToolInvocationRepository | None,
         python_tools: PythonToolRegistry,
         schema_validator: SchemaValidator,
         *,
@@ -120,6 +123,10 @@ class ToolInvokerFactory:
         self.write_timeout_seconds = write_timeout_seconds
         self.clock = clock
 
+    @property
+    def available(self) -> bool:
+        return self.tools is not None and self.invocations is not None
+
     def create(self, context: ExecutionContext, allowed: Sequence[ToolRef]) -> "ToolInvoker":
         return ToolInvoker(self, context, allowed)
 
@@ -137,10 +144,25 @@ class ToolInvoker:
             msg = "A tool key may be pinned only once."
             raise ValueError(msg)
         self._sequence = count(1)
+        self._records: dict[int, ToolInvocationRecord] = {}
+        self._closed = False
+
+    def close(self) -> None:
+        """The handler returned or the execution ended: nothing not yet dispatched is sent."""
+        self._closed = True
+
+    @property
+    def records(self) -> tuple[ToolInvocationRecord, ...]:
+        """What this execution called or was refused, in call order."""
+        return tuple(self._records[sequence] for sequence in sorted(self._records))
 
     async def invoke(self, key: str, arguments: Mapping[str, object]) -> ToolResult:
+        if self._closed:
+            raise ToolNotPermittedError(_ENDED)
         # Allocated before the first await, so concurrent calls get distinct numbers.
         sequence = next(self._sequence)
+        if sequence > self._shared.policy.max_invocations * _RECORDED_PER_ALLOWED:
+            raise ToolLimitExceededError  # a runaway loop must not grow history without bound
         recordable = isinstance(key, str) and TOOL_KEY_PATTERN.fullmatch(key) is not None
         record = ToolInvocationRecord(
             execution_id=self._context.execution_id,
@@ -150,6 +172,8 @@ class ToolInvoker:
         )
         try:
             record, version, handler, frozen = await self._authorise(record, key, arguments)
+            if self._closed:  # the handler returned while this call was being checked
+                raise _Denied(record, ToolNotPermittedError(_ENDED))
             self._time_slice(version)
         except _Denied as denied:
             await self._deny(denied.record, denied.error)
@@ -158,6 +182,10 @@ class ToolInvoker:
             await self._deny(record, error)
             raise
         await self._announce(record)
+        if self._closed:  # the execution ended while the call was being recorded
+            error = ToolNotPermittedError(_ENDED)
+            await self._deny(record, error)
+            raise error
         try:
             seconds = self._time_slice(version)  # the announcement took time
         except ToolTimeoutError as error:
@@ -175,6 +203,8 @@ class ToolInvoker:
         if pinned is None:
             raise _Denied(record, ToolNotPermittedError())
         record = replace(record, tool_version=pinned)
+        if self._shared.tools is None:
+            raise _Denied(record, ToolRegistryUnavailableError())
         found = await self._shared.tools.find_version(key, pinned)
         if found is None or found[1].status is AgentLifecycleStatus.DRAFT:
             raise _Denied(record, ToolNotFoundError())
@@ -243,9 +273,13 @@ class ToolInvoker:
 
     async def _announce(self, record: ToolInvocationRecord) -> None:
         """Fail closed: if the record cannot be stored, nothing is sent."""
+        invocations = self._shared.invocations
+        if invocations is None:
+            raise PersistenceUnavailableError
+        announced = replace(record, dispatched=True)  # from here it may have been sent
         try:
             async with asyncio.timeout(self._shared.write_timeout_seconds):
-                await self._shared.invocations.record_started(record)
+                stored = await invocations.record_call_started(announced)
         except asyncio.CancelledError:
             await self._deny(record, None)
             raise
@@ -253,6 +287,11 @@ class ToolInvoker:
             error = PersistenceUnavailableError()
             await self._deny(record, error)
             raise error from None
+        if not stored:  # the execution is no longer running (for example reconciled)
+            if self._closed:
+                raise ToolNotPermittedError(_ENDED)
+            raise PersistenceUnavailableError
+        self._records[announced.sequence] = announced
 
     async def _deny(self, record: ToolInvocationRecord, error: RunAgenticError | None) -> None:
         """Record that nothing was sent. Losing this write is logged, not raised."""
@@ -262,9 +301,11 @@ class ToolInvoker:
             error.code if error is not None else _CANCELLED,
             dispatched=False,
         )
+        self._records[denied.sequence] = denied
         try:
-            async with asyncio.timeout(self._shared.write_timeout_seconds):
-                await self._shared.invocations.record_denied(denied)
+            if self._shared.invocations is not None:
+                async with asyncio.timeout(self._shared.write_timeout_seconds):
+                    await self._shared.invocations.record_call_denied(denied)
         except Exception as exc:
             logger.warning(
                 "tool invocation denial was not recorded",
@@ -375,8 +416,10 @@ class ToolInvoker:
         )
 
     async def _resolve(self, record: ToolInvocationRecord) -> None:
+        assert self._shared.invocations is not None  # noqa: S101 - announced through it
         async with asyncio.timeout(self._shared.write_timeout_seconds):
-            await self._shared.invocations.record_resolved(record)
+            await self._shared.invocations.record_call_resolved(record)
+        self._records[record.sequence] = record
         logger.info("tool invocation finished", extra=_fields(record))
 
     async def _resolve_after_failure(self, record: ToolInvocationRecord) -> None:

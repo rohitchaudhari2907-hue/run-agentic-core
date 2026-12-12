@@ -66,4 +66,8 @@ async def get_execution(
     service: ExecutionHistoryServiceDep,
 ) -> ExecutionResponse:
     record = await service.get(execution_id)
-    return to_execution_response(record, await service.get_attempts(execution_id))
+    return to_execution_response(
+        record,
+        await service.get_attempts(execution_id),
+        await service.get_tool_calls(execution_id),
+    )

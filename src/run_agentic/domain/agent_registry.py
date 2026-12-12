@@ -51,10 +51,14 @@ from run_agentic.domain.lifecycle import (  # noqa: F401
     utc_now,
 )
 from run_agentic.domain.lifecycle import require_utc as _require_utc
+from run_agentic.domain.tools import TOOL_KEY_PATTERN, ToolRef
 
 AGENT_KEY_PATTERN: Final = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
 RUNTIME_TYPE_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 CONFIG_SCHEMA_VERSION: Final = 1
+TOOLS_CONFIG_SCHEMA_VERSION: Final = 2
+"""Written only when a configuration pins tools, so others stay readable by v0.4.0."""
+MAX_TOOL_PINS: Final = 16
 MAX_DISPLAY_NAME_LENGTH: Final = 100
 MAX_DESCRIPTION_LENGTH: Final = 1000
 
@@ -95,6 +99,26 @@ def _freeze_field(name: str, value: object) -> JsonObject:
     return frozen
 
 
+def _checked_pins(value: Sequence[ToolRef]) -> tuple[ToolRef, ...]:
+    """Shape only: whether a pin resolves is decided at publication."""
+    pins = tuple(value)
+    if len(pins) > MAX_TOOL_PINS:
+        raise _config_error(("tools",), f"At most {MAX_TOOL_PINS} tools.", "limit")
+    seen: set[str] = set()
+    for index, pin in enumerate(pins):
+        if not isinstance(pin.key, str) or not TOOL_KEY_PATTERN.fullmatch(pin.key):
+            raise _config_error(("tools", index, "key"), "Not a tool key.", "pattern")
+        number = pin.version
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise _config_error(("tools", index, "version"), "Must be 1 or more.", "value_error")
+        if pin.key in seen:  # the same version twice, or two versions of one tool
+            raise _config_error(
+                ("tools", index, "key"), "A tool may be pinned only once.", "duplicate"
+            )
+        seen.add(pin.key)
+    return pins
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionConfig:
     """Execution settings that are actually enforced. Only the timeout exists in M2."""
@@ -128,6 +152,8 @@ class AgentConfig:
     runtime_config: JsonObject
     execution: ExecutionConfig = ExecutionConfig()
     config_schema_version: int = CONFIG_SCHEMA_VERSION
+    tools: tuple[ToolRef, ...] = ()
+    """Exact tool versions the agent may call (ADR-0018); at most one per key."""
 
     def __post_init__(self) -> None:
         name = self.display_name.strip() if isinstance(self.display_name, str) else ""
@@ -153,6 +179,9 @@ class AgentConfig:
             object.__setattr__(
                 self, field_name, _freeze_field(field_name, getattr(self, field_name))
             )
+        object.__setattr__(self, "tools", _checked_pins(self.tools))
+        if self.tools:
+            object.__setattr__(self, "config_schema_version", TOOLS_CONFIG_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True, slots=True)
