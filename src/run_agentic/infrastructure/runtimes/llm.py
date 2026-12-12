@@ -58,10 +58,12 @@ class LlmAgentRuntime:
         if config.prompt is not None:
             if self._pins is None:
                 raise PromptRegistryUnavailableError
-            # Resolved from the pin, never "latest". The rendered text is the system role only;
-            # the gateway budget estimate and request both see it via ``config.instructions``.
-            text = await self._pins.render_pinned(config.prompt)
-            config = dataclasses.replace(config, instructions=text)
+            # Resolved from the pin, never "latest". Input reaches the user role only. Rendering
+            # happens before the gateway, whose budget estimate and request see both texts.
+            rendered = await self._pins.render_pinned(config.prompt, agent_input.data)
+            config = dataclasses.replace(
+                config, instructions=rendered.system, user_text=rendered.user_text
+            )
         result = await self._gateway.generate(
             config, self._output_schema, agent_input.data, context, log
         )
@@ -126,7 +128,7 @@ class LlmRuntimeProvider:
             return
         if self._pins is None:
             raise PromptRegistryUnavailableError
-        issues = await self._pins.new_pin_issues(parsed.prompt)
+        issues = await self._pins.new_pin_issues(parsed.prompt, config.input_schema)
         if issues:
             raise InvalidAgentConfigurationError(details=issues)
 

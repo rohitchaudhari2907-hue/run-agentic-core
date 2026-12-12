@@ -14,6 +14,7 @@ the prompt, the input or the output text in anything that is logged or persisted
 * :class:`UsageReport` keeps unknown usage (``None``) distinct from zero, everywhere.
 """
 
+import json
 import math
 import re
 import time
@@ -24,7 +25,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
-from run_agentic.domain.json_types import JsonObject
+from run_agentic.domain.json_types import JsonObject, thaw_json
 
 PROVIDER_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 MODEL_PATTERN: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
@@ -193,6 +194,15 @@ class LlmRequest:
     max_output_tokens: int
     temperature: float | None
     timeout_seconds: float
+    user_text: str | None = None
+    """Rendered user message (M5). ``None``: the user message is ``input`` as JSON. Any string,
+    including an empty one, replaces that JSON and ``input`` is not sent."""
+
+    def user_message(self) -> str:
+        """The exact text every adapter sends in the user role."""
+        if self.user_text is not None:
+            return self.user_text
+        return json.dumps(thaw_json(self.input), ensure_ascii=False)
 
 
 @dataclass(frozen=True, slots=True)

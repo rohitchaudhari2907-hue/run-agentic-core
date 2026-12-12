@@ -332,7 +332,7 @@ class BedrockConverseProvider:
             "messages": [
                 {
                     "role": "user",
-                    "content": [{"text": json.dumps(thaw_json(request.input), ensure_ascii=False)}],
+                    "content": [{"text": request.user_message()}],
                 }
             ],
             "inferenceConfig": inference,

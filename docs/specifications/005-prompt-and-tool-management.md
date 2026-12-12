@@ -1,6 +1,6 @@
 # Specification 005 - Prompt and Tool Management (M5)
 
-Status: **in progress.** Phase 0 (documentation), **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (agents pin an exact prompt version)** are done and verified; M5 as a whole is not complete. Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Phases 3-9 are not implemented. With the PostgreSQL backend the prompt endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until Phase 8 (revision `0003`); pinned agents need the prompt registry, so publishing or executing one answers the same 503 until then (inline agents are unaffected). Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
+Status: **in progress.** Phase 0 (documentation), **Phase 1 (the prompt registry, memory mode only)**, **Phase 2 (agents pin an exact prompt version)** and **Phase 3 (user templates, verified offline)** are done and verified; M5 as a whole is not complete. Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Phases 4-9 are not implemented. With the PostgreSQL backend the prompt endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until Phase 8 (revision `0003`); pinned agents need the prompt registry, so publishing or executing one answers the same 503 until then (inline agents are unaffected). Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
 
 ## 1. Goal and roadmap acceptance
 
@@ -111,14 +111,21 @@ Inside `runtime_config`, exactly one of `instructions` (M4, unchanged) or `promp
 ```
 
 - **Preservation:** a configuration with `instructions` and no `prompt` is accepted, published and executed exactly as in v0.4.0; `llm_config_version` stays `1`; the request sent to the provider is byte-identical. Supplying both, or neither, is `InvalidAgentConfigurationError`.
-- Draft save: shape only (key pattern, positive version, constant variable values of the declared type). Publish: the pin must resolve to a published prompt version, the supplied constants must satisfy its declared variables, and the rendered system text must fit the cap. Execution: the runtime resolves the pinned version through an async `PromptResolver` (inside `execute()`, because `RuntimeProvider.create_runtime` is synchronous and unchanged), renders, re-checks the current cap, and passes the text as `LlmAgentConfig.instructions` to the unchanged gateway.
+- Draft save: shape only (key pattern, positive version, constant variable values of the declared type). Publish: the pin must resolve to a published prompt version, the supplied constants must satisfy its declared variables, and the rendered system text must fit the cap. Execution: the runtime resolves the pinned version through an async resolver (`PromptPinService`, inside `execute()`, because `RuntimeProvider.create_runtime` is synchronous and unchanged), renders, re-checks the current cap, and passes the text as `LlmAgentConfig.instructions` to the unchanged gateway.
 - A prompt variable of a system template may be bound only to a constant in `prompt.variables`; there is no syntax to bind it to execution input (section 3.6).
 - The execution response gains an additive `prompt: {key, version}` (null for inline). The pin is part of the immutable agent version, so history needs no new column.
 - The offline fake provider gains a model name `echo-prompt` that returns the received instructions, so the demonstration can prove which prompt version ran (the fake provider is refused in production).
 
 ### 4.5 User templates (Phase 3)
 
-`LlmRequest` gains an optional `user_text: str | None = None`. When it is `None` every adapter behaves exactly as today. When it is set the adapter sends it as the user message instead of the JSON serialisation of `input`, which is then not sent. Checkout evidence (section 11): all three adapters build the user message from `json.dumps(request.input)` (OpenAI `openai_responses.py:274`, Anthropic `anthropic_messages.py:225`, Bedrock `bedrock_converse.py:335`) and keep instructions in a separate system field, so the change is three small additive edits. These adapters have never made a live call; the change is verified offline only (section 10).
+**Binding.** A variable used by the system template is a *system variable*: it is bound only to a constant in `prompt.variables` (or its default), and has that same value wherever it also appears in the user template. A variable used only by the user template is an *input variable*: it is read from the input field of the same name, and a constant may not be bound to it. Input fields that no input variable names are never read, and with a user template the input itself is not sent.
+
+**Publication** checks, for each input variable, that `input_schema.properties` declares the field with a single matching `type` (`string`; `integer`; `number` or `integer` for number; `boolean`), and that a required variable is in `input_schema.required`. Issue types: `invalid` (a constant for an input variable), `input_field_missing`, `input_type_mismatch`, `input_field_optional`, located at `runtime_config.prompt.variables.<name>`. The system text, and the fixed part of the user template, must fit the cap.
+
+**Execution** renders both texts with the Phase 1 renderer (single pass, typed, bounded) before the gateway is called: `PROMPT_VARIABLE_INVALID` or `PROMPT_RENDER_TOO_LARGE`, with no provider request. The budget estimate measures the rendered user text. A user message rendered to the empty string stays empty (it is not replaced by the JSON input); a live provider may reject it.
+
+
+**Request.** `LlmRequest` gains an optional `user_text: str | None = None`. When it is `None` every adapter behaves exactly as today. When it is set the adapter sends it as the user message instead of the JSON serialisation of `input`, which is then not sent. Checkout evidence (section 11): all three adapters build the user message from `json.dumps(request.input)` (OpenAI `openai_responses.py:274`, Anthropic `anthropic_messages.py:225`, Bedrock `bedrock_converse.py:335`) and keep instructions in a separate system field, so the change is three small additive edits. These adapters have never made a live call; the change is verified offline only (section 10).
 
 ## 5. Tool management
 
@@ -352,7 +359,7 @@ All ten criteria of section 9.1 are met in memory mode. With the PostgreSQL back
 - **Response:** `AgentExecuteResponse.prompt = {key, version}` (null for inline agents); no new history column.
 - **Fake provider:** model `echo-prompt` returns the received instructions (offline demos only).
 - **Verification:** the full suite with `--require-postgres` on `run_agentic_test` and branch coverage: 1906 passed, 3 skipped (opt-in live tests), exit 0, total coverage 97.56%. The four-step proof (provider receives v1, v1, v2, v1; the rejected publication sends no request) runs through the API in `tests/api/test_prompt_pinning_api.py`. One baseline assertion changed: `test_every_baseline_schema_is_unchanged` now allows `AgentExecuteResponse` to gain exactly the optional property `prompt`; all operations and every other schema are still compared exactly.
-- **Temporary restriction at this checkpoint:** a prompt with a `user_template` cannot be pinned (`unsupported`), so that the template is never silently ignored. Phase 3 lifts it.
+- **Temporary restriction at this checkpoint:** a prompt with a `user_template` cannot be pinned (`unsupported`), so that the template is never silently ignored. Phase 3 lifts it (section 16).
 - **Real-server walkthrough (memory mode, fake provider):** publish prompt v1 and an agent pinned to it, execute (v1); publish prompt v2, execute (still v1); publish agent v2 pinned to prompt v2, execute (v2); archive prompt v1, execute agent v1 explicitly (v1); publishing a new pin to the archived version is refused (422, `runtime_config.prompt.version` / `archived`). Launch, with every mode set explicitly so that an untracked `.env` cannot change it:
 
   ```powershell
@@ -363,3 +370,11 @@ All ten criteria of section 9.1 are met in memory mode. With the PostgreSQL back
   $env:RUN_AGENTIC_LLM_ALLOWED_MODELS="fake:*"
   .\.venv\Scripts\python.exe -m run_agentic serve
   ```
+
+## 16. Phase 3 summary (user templates)
+
+- **Implemented** as specified in section 4.5. `LlmRequest.user_message()` is the single source of the user-role text for the OpenAI Responses, Anthropic Messages and Bedrock Converse adapters: the rendered template when `user_text` is set, else the same JSON serialisation of `input` as before. The Phase 2 `unsupported` restriction is removed.
+- **Proven at the request boundary** (real SDKs, mocked transport, `tests/api/test_user_templates_adapters.py`, the same five cases for each of the three adapters): exact system and user text in the HTTP body; unreferenced input not sent and a same-named input unable to override a system constant; unchanged JSON serialisation without a template; an empty rendered message sent as empty; an expansion over budget sends no transport request while a short one succeeds; no template, constant or input sentinel in logs, execution history or the error body.
+- **Verification:** the full suite with `--require-postgres` on `run_agentic_test` and branch coverage: 1936 passed, 3 skipped (opt-in live tests), exit 0, total coverage 97.59%. Ruff check and format check clean. The M4 adapter test files are unchanged. Changed Phase 2 tests: the `unsupported` pin test was removed with the restriction, and the pin-service tests follow the new signatures. No OpenAPI change, no new dependency, no migration.
+- **Real-server walkthrough** (memory mode, fake provider, `echo-prompt`): publish a system and user template, dry run, pin, execute, override attempt, over-length input (422 `PROMPT_VARIABLE_INVALID`), missing input binding refused at publication.
+- **Not verified:** no live call to any provider. Whether a live provider accepts an empty user message is unknown.

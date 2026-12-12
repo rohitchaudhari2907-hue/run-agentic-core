@@ -314,7 +314,26 @@ class RenderedPrompt:
     variables_used: tuple[str, ...]
 
 
-def resolve_variable_values(config: PromptConfig, supplied: Mapping[str, object]) -> dict[str, str]:
+def system_variable_names(config: PromptConfig) -> frozenset[str]:
+    """Variables the system template uses. Agents bind these to constants only."""
+    return frozenset(placeholder_names(config.system))
+
+
+def input_variable_names(config: PromptConfig) -> tuple[str, ...]:
+    """Variables used by the user template only, in declaration order. Agents bind these from
+    execution input. A name the system template also uses is a system variable."""
+    if config.user_template is None:
+        return ()
+    in_user = set(placeholder_names(config.user_template)) - system_variable_names(config)
+    return tuple(v.name for v in config.variables if v.name in in_user)
+
+
+def resolve_variable_values(
+    config: PromptConfig,
+    supplied: Mapping[str, object],
+    *,
+    names: frozenset[str] | None = None,
+) -> dict[str, str]:
     """Validate ``supplied`` against the declared variables; return canonical text per variable.
 
     Raises ``PromptVariableInvalidError`` listing every problem. Locations are fixed vocabulary
@@ -322,13 +341,17 @@ def resolve_variable_values(config: PromptConfig, supplied: Mapping[str, object]
     parent location because the name itself is submitted data.
     """
     issues: list[ErrorIssue] = []
-    declared = {variable.name: variable for variable in config.variables}
+    declared = {
+        variable.name: variable
+        for variable in config.variables
+        if names is None or variable.name in names
+    }
     if any(name not in declared for name in supplied):
         issues.append(
             ErrorIssue(("variables",), "Unknown variables are not allowed.", "extra_forbidden")
         )
     resolved: dict[str, str] = {}
-    for variable in config.variables:
+    for variable in declared.values():
         loc = ("variables", variable.name)
         if variable.name not in supplied:
             if variable.required:

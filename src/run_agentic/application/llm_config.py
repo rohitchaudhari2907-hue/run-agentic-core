@@ -65,7 +65,8 @@ _PROMPT_REF_SCHEMA: Final[JsonObject] = {
     "type": "object",
     "description": (
         "Exact pin of a published prompt version (M5). `variables` binds constants to the "
-        "prompt's declared variables; execution input never enters the system role."
+        "variables the system template uses; execution input never enters the system role. "
+        "Variables used only by the user template are read from the input fields of the same name."
     ),
     "properties": {
         "key": {"type": "string", "minLength": 2, "maxLength": 63},
@@ -143,6 +144,8 @@ class LlmAgentConfig:
     max_cost_micros: int | None
     prompt: PromptRef | None = None
     """M5: the pinned prompt. ``instructions`` is then empty until the runtime renders the pin."""
+    user_text: str | None = None
+    """M5: the rendered user template, set by the runtime for one execution. Never parsed."""
 
     @property
     def routes(self) -> tuple[ModelRef, ...]:

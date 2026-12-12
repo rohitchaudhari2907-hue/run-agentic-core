@@ -404,15 +404,6 @@ def test_publish_refuses_a_render_over_the_size_cap() -> None:
         assert ("runtime_config.prompt", "limit") in issue_types(response)
 
 
-def test_publish_refuses_a_prompt_with_a_user_template_until_phase_three(
-    stack: tuple[TestClient, FakeLlmProvider],
-) -> None:
-    api, _ = stack
-    publish_prompt(api, "Be {{tone}}.", key="with-user", user_template="Question: {{tone}}")
-    response = publish_error(api, ref("with-user", 1, tone="x"))
-    assert ("runtime_config.prompt.version", "unsupported") in issue_types(response)
-
-
 # --- execution integrity ------------------------------------------------------------------
 
 

@@ -26,7 +26,6 @@ Contract with the gateway (:class:`~run_agentic.application.ports.LlmProviderCli
   The requested model and the model the provider reports are kept separately.
 """
 
-import json
 import logging
 from collections.abc import Mapping
 from typing import Any, Final
@@ -271,7 +270,7 @@ class OpenAiResponsesProvider:
             "input": [
                 {
                     "role": "user",
-                    "content": json.dumps(thaw_json(request.input), ensure_ascii=False),
+                    "content": request.user_message(),
                 }
             ],
             "max_output_tokens": request.max_output_tokens,

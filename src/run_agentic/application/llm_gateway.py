@@ -315,7 +315,12 @@ class LlmGateway:
         self, config: LlmAgentConfig, output_schema: JsonObject, data: JsonObject
     ) -> int:
         """A conservative *upper bound*: every token is at least one UTF-8 byte."""
-        payload = json.dumps(data, ensure_ascii=False, default=_thaw)
+        # What is actually sent as the user message: the rendered template, else the input.
+        payload = (
+            config.user_text
+            if config.user_text is not None
+            else json.dumps(data, ensure_ascii=False, default=_thaw)
+        )
         schema = json.dumps(output_schema, ensure_ascii=False, default=_thaw)
         size = sum(len(part.encode("utf-8")) for part in (config.instructions, payload, schema))
         return size + _INPUT_OVERHEAD_TOKENS
@@ -395,6 +400,7 @@ class LlmGateway:
             max_output_tokens=config.max_output_tokens,
             temperature=config.temperature,
             timeout_seconds=attempt_seconds,
+            user_text=config.user_text,
         )
         number = log.begin(route)
         fields = {"llm_provider": route.provider, "llm_model": route.model, "llm_attempt": number}
