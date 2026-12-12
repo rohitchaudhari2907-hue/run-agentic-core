@@ -255,6 +255,7 @@ Do not mark functionality as complete unless it has been implemented and verifie
 - Do not commit or push changes without explicit approval.
 - Do not use proprietary code or confidential data from unrelated employers or clients.
 - Do not enable external telemetry containing sensitive data without explicit approval.
+- Tools may reach the network only through operator-configured named connections. Tool, agent and prompt configuration must never contain a URL, host, header value or secret; secrets are referenced by environment-variable name. Tool arguments, results and prompt text are never logged or stored in history.
 
 ## 10. Documentation Requirements
 
@@ -315,8 +316,6 @@ Credential rules:
 
 ## 12. Current Milestone
 
-The master roadmap is docs/ROADMAP.md. It lists every milestone, its dependencies and its verified status. Treat it as the source of truth for what is complete.
-
-The active milestone is M3 (PostgreSQL Persistence and Execution History), developed on the branch feature/m3-postgresql-persistence. Its specification is docs/specifications/003-postgresql-persistence.md. Setup instructions are in docs/database/setup.md.
+The master roadmap is docs/ROADMAP.md. It lists every milestone, its dependencies, its active branch and its verified status. Treat it as the source of truth for what is complete and for which milestone is active; the active milestone's specification is linked from its roadmap section (currently docs/specifications/005-prompt-and-tool-management.md). Setup instructions for the database are in docs/database/setup.md.
 
 Do not start work that belongs to a later milestone, frontend development or live LLM integration until the active milestone is implemented and verified (section 7).

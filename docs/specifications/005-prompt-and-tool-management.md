@@ -1,0 +1,332 @@
+# Specification 005 - Prompt and Tool Management (M5)
+
+Status: **accepted for implementation; Phase 0 (documentation only) done.** Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Nothing in this specification is implemented yet. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
+
+## 1. Goal and roadmap acceptance
+
+> Prompts and tools are registered, versioned and referenced by agents; tool arguments and outputs are validated; tool permissions and allowlists are enforced; MCP and REST tools work against test servers. (docs/ROADMAP.md, M5)
+
+The M1-M4 guarantees stay: one execution deadline, history that fails closed, no prompts, inputs, outputs or tool payloads in logs or history, no external tracing, no secrets in configuration.
+
+Roadmap requirement versus design choice is separated in section 12. Out of scope: a model-driven tool-calling loop and recursion limits (M6), human approval workflows, authentication, roles and tenants (M8), tool trace views and metrics (M9), a standalone tool-invoke HTTP endpoint (deferred, decision D9), stdio MCP servers.
+
+## 2. User stories
+
+**Story A - an LLM agent uses a versioned prompt.** As an agent developer I register the prompt `refund-policy`, publish version 1, and publish an `llm` agent whose configuration pins `refund-policy` version 1. Executing the agent through `POST /api/v1/agents/{id}/execute` renders that exact version and sends it to the model as system instructions. Publishing prompt version 2 does not change the agent; a new agent version that pins version 2 does. An existing agent that carries inline `instructions` keeps working unchanged.
+
+**Story B - a Python agent uses an allowlisted tool.** As an agent developer I register a tool `order-lookup`, publish version 1, and publish a Python agent whose configuration pins `order-lookup` version 1. Executing the agent runs the trusted handler, which calls the tool through the invoker scoped to that agent version's pinned allowlist. Arguments and result are validated; the result is untrusted data. A call to a tool the agent does not pin is refused before anything is sent and is visible in history. The same flow serves Python, REST and MCP tools.
+
+The two stories are independent: neither requires the other, and the prompt track (Phases 1-3) ships without any tool code.
+
+## 3. Contracts
+
+### 3.1 Pinning, archiving and operator restrictions (ADR-0018)
+
+1. A published agent version pins **exact** prompt and tool versions (`{key, version}`); `latest` does not exist. A pin must resolve to a **published** version when the agent version is **published**; drafts may save unresolved pins so they can be authored before their dependencies exist (the same draft/publish split as M4).
+2. **Archiving a prompt or tool version blocks new references** (draft save of a new pin, publish of an agent version). Agent versions that already pin it **keep working**: an archived version stays readable and executable by existing pins. Archiving the prompt or tool itself archives all its versions and has the same effect.
+3. **Current operator restrictions apply before every dispatch, including calls made by older published agents.** A pin grants the agent a *candidate* capability only. At each invocation the invoker re-checks the *current* settings: the tool kind is enabled, the named connection exists and is usable, the tool version's `requires_approval` and the per-execution invocation count, size and time limits. The operator can therefore switch off a kind, remove a connection or lower a limit and every older agent is affected at its next call. A refusal here is a pre-dispatch denial (section 3.5).
+4. For prompts, the current rendered-size cap (section 4.2) is applied at every render, not only at publish.
+
+### 3.2 Permissions in M5
+
+- M5 enforces **per-agent-version tool allowlists**: the invoker handed to a handler can call only the tools pinned by that agent version. Calling any other key is `TOOL_NOT_PERMITTED`, whether or not the tool exists.
+- A tool version with `requires_approval = true` **fails closed**: it can be registered and published, but every invocation is denied before dispatch (`TOOL_APPROVAL_REQUIRED`). Human-in-the-loop approval workflows, roles and tenant scoping remain later work (M8).
+- There is no endpoint that invokes a tool outside an agent execution (decision D9, changed from the proposal). REST and MCP tools are demonstrated through published demo agents and the normal execute endpoint.
+
+### 3.3 One deadline
+
+Every tool invocation draws on the execution's single `ExecutionContext.deadline`. An invocation receives `min(tool timeout, remaining - reserve)`; none starts with less than `RUN_AGENTIC_TOOLS_MIN_INVOCATION_SECONDS` left (a pre-dispatch denial, `TOOL_TIMEOUT` with `dispatched = false`). Tools never extend the deadline, and the invoker adds no timer of its own beyond the slice it passes to the executor. The execution use case remains the only component that turns deadline expiry into `AGENT_TIMEOUT`.
+
+### 3.4 Record before dispatch, fail closed, never replay
+
+For each invocation that passes every pre-dispatch check the invoker, in this order:
+
+1. announces an `in_flight` invocation record in its own short transaction (`ToolInvocationRepository.record_started`), bounded by `execution_history_write_timeout_seconds`;
+2. **fails closed**: if the announcement cannot be stored (or the execution is no longer `running`) nothing is sent and the caller gets `PERSISTENCE_UNAVAILABLE`, exactly as for M4 model attempts;
+3. dispatches through the executor;
+4. resolves the record exactly once.
+
+An invocation that may have reached the tool and has no definitive result is `outcome_unknown` and is **never replayed or retried** by M5 (decision D13); a crash leaves the record `in_flight`, and reconciliation (the existing `reconcile_stale` pass, extended) resolves it as `outcome_unknown` with `dispatched = true`. As in ADR-0017, "announced but possibly never sent" is deliberately indistinguishable from "sent": over-reporting possibility is the safe error.
+
+### 3.5 Two kinds of non-success: denied before dispatch versus unknown delivery
+
+| Class | `dispatched` | Examples (provisional codes) | Record |
+|---|---|---|---|
+| **Pre-dispatch denial** - positive evidence that nothing was sent | `false` | `TOOL_NOT_PERMITTED`, `TOOL_NOT_FOUND`, `TOOL_KIND_DISABLED`, `TOOL_CONNECTION_UNAVAILABLE`, `TOOL_APPROVAL_REQUIRED`, `TOOL_INPUT_INVALID`, `TOOL_LIMIT_EXCEEDED`, `TOOL_TIMEOUT` (no time left), the announcement could not be stored | One row written once with outcome `not_dispatched` and a safe code; never `in_flight`. A failed write of a denial row is logged and the denial is still returned (nothing was sent, so there is nothing to fail closed on). |
+| **Delivered, outcome known** | `true` | success; `TOOL_OUTPUT_INVALID` (the tool answered, RUN's validation failed); a definitive rejection from the tool | Resolved `succeeded`, `output_invalid` or `rejected`. |
+| **Delivery or processing unknown** | `true` | connection lost, read timeout or cancellation after dispatch, any response of a `write` tool that cannot prove it was not processed (for example a 5xx) | Resolved `outcome_unknown` (`TOOL_OUTCOME_UNKNOWN`). Never retried. |
+| **Definitively not delivered** | `false` | connection refused before any byte was sent | `not_dispatched`, `TOOL_UNAVAILABLE`. May be reported only on positive evidence from the transport. |
+
+An execution fails with the invocation's error code (these are `RunAgenticError`s, so they pass through the existing `except RunAgenticError` path of the use case unchanged). Two distinct unknowns, as in ADR-0017: an *execution* may be `interrupted` (nobody knows how it ended); an *invocation* is `outcome_unknown` (nobody knows whether it was sent or what it did).
+
+### 3.6 Untrusted data and the instruction boundary
+
+1. Tool output is **untrusted data throughout**: it is returned inside a `ToolResult` envelope marked `trust = "untrusted"`, size-capped, validated against the tool version's output schema, never logged, never persisted (only byte counts), and never interpreted as instructions, configuration, a tool name or a URL.
+2. **Runtime input and tool output never enter system instructions.** A prompt's system template accepts only variables whose values are constants bound in the pinned agent configuration. Per-execution input may appear only in the user message (user templates, Phase 3) or as structured input, never in the system role.
+3. Rendered prompt size is **bounded** (section 4.2) and the bound is enforced at render time with the current setting.
+4. M5 has no path from a tool result to a model. Whatever a trusted Python handler does with a result is its own responsibility; M6 must pass tool results to a model only in a data role, never as system text.
+5. Errors, logs and history carry identifiers, tool key and version, outcome, safe codes, durations and byte counts only; never arguments, results, URLs with credentials, headers or provider messages.
+
+## 4. Prompt management
+
+### 4.1 Domain
+
+`Prompt` (identity: `prompt_id`, immutable `key` matching the agent key pattern, revision, `last_version_number`, `archived_at`) and numbered `PromptVersion` with the M2 lifecycle (DRAFT, PUBLISHED, ARCHIVED; optimistic revisions; at most one draft; immutable once published). The lifecycle enum and transition table move to `domain/lifecycle.py` and are re-exported from `domain/agent_registry.py` so existing imports and behaviour are unchanged.
+
+`PromptVersion.config`:
+
+```json
+{
+  "display_name": "Refund policy",
+  "description": "Tone and rules for refund answers.",
+  "system": "You are a {{tone}} refund assistant. Follow policy {{policy_id}}.",
+  "user_template": null,
+  "variables": [
+    {"name": "tone", "type": "string", "required": true, "max_length": 40},
+    {"name": "policy_id", "type": "string", "required": false, "default": "P-1", "max_length": 40}
+  ]
+}
+```
+
+- Placeholders are `{{name}}`. Names match `^[a-z][a-z0-9_]{0,31}$`. The engine is a strict substitution (decision D4): no expressions, filters, loops, includes or attribute access; a placeholder without a declared variable, a declared variable never used, a duplicate name, an unterminated `{{`, and a value containing NUL are errors. Supported types: `string`, `integer`, `number`, `boolean` (rendered canonically). Values are inserted verbatim and are never re-scanned for placeholders (no recursion).
+- Credential-like text is refused in templates and defaults, with the same patterns as M4 instructions (`credential_detected`).
+- `user_template` uses the same engine; its variables are bound from declared fields of the agent's structured input (Phase 3).
+
+### 4.2 Bounds
+
+- Template: at most 8000 characters (equal to the current inline `instructions` cap), at most 32 variables.
+- **Rendered system text and rendered user text**: at most `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS` (default 8000, the current inline cap; upper bound 32000). Exceeding it is a validation error at render preview and at execution (`PROMPT_RENDER_TOO_LARGE`), checked before any model call.
+- Variable values: at most `max_length` (declared) and never more than the rendered cap.
+
+### 4.3 Prompt testing
+
+"Prompt testing" in M5 is a **deterministic dry run**: `POST /api/v1/prompts/{id}/versions/{n}/render` with sample variables returns the rendered text, its length and the variables used. It never calls a provider and never costs anything. Error responses name fields and never echo submitted values. Model-backed evaluation of prompts is M9.
+
+### 4.4 Referencing prompts from `llm` agents (Phase 2)
+
+Inside `runtime_config`, exactly one of `instructions` (M4, unchanged) or `prompt` is required:
+
+```json
+"prompt": {"key": "refund-policy", "version": 1, "variables": {"tone": "formal"}}
+```
+
+- **Preservation:** a configuration with `instructions` and no `prompt` is accepted, published and executed exactly as in v0.4.0; `llm_config_version` stays `1`; the request sent to the provider is byte-identical. Supplying both, or neither, is `InvalidAgentConfigurationError`.
+- Draft save: shape only (key pattern, positive version, constant variable values of the declared type). Publish: the pin must resolve to a published prompt version, the supplied constants must satisfy its declared variables, and the rendered system text must fit the cap. Execution: the runtime resolves the pinned version through an async `PromptResolver` (inside `execute()`, because `RuntimeProvider.create_runtime` is synchronous and unchanged), renders, re-checks the current cap, and passes the text as `LlmAgentConfig.instructions` to the unchanged gateway.
+- A prompt variable of a system template may be bound only to a constant in `prompt.variables`; there is no syntax to bind it to execution input (section 3.6).
+- The execution response gains an additive `prompt: {key, version}` (null for inline). The pin is part of the immutable agent version, so history needs no new column.
+- The offline fake provider gains a model name `echo-prompt` that returns the received instructions, so the demonstration can prove which prompt version ran (the fake provider is refused in production).
+
+### 4.5 User templates (Phase 3)
+
+`LlmRequest` gains an optional `user_text: str | None = None`. When it is `None` every adapter behaves exactly as today. When it is set the adapter sends it as the user message instead of the JSON serialisation of `input`, which is then not sent. Checkout evidence (section 11): all three adapters build the user message from `json.dumps(request.input)` (OpenAI `openai_responses.py:274`, Anthropic `anthropic_messages.py:225`, Bedrock `bedrock_converse.py:335`) and keep instructions in a separate system field, so the change is three small additive edits. These adapters have never made a live call; the change is verified offline only (section 10).
+
+## 5. Tool management
+
+### 5.1 Domain
+
+`Tool` (identity: `tool_id`, immutable `key`, immutable `kind` in `python`, `rest`, `mcp`) and numbered `ToolVersion` with the same lifecycle. `ToolVersion.config`:
+
+```json
+{
+  "display_name": "Order lookup",
+  "description": "Reads one order.",
+  "input_schema": {"type": "object", "properties": {"order_id": {"type": "string"}}, "required": ["order_id"], "additionalProperties": false},
+  "output_schema": {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"]},
+  "side_effect": "read",
+  "requires_approval": false,
+  "timeout_seconds": 5,
+  "binding": {"connection": "orders-test", "method": "GET", "path": "/orders/{order_id}"}
+}
+```
+
+- `side_effect` is `none`, `read` or `write`; it drives what a failed or ambiguous call may be reported as (section 3.5) and is a property of the *version*, so a stricter version can be published later. `requires_approval` is also per version.
+- `binding` depends on the kind. **Python:** `{"handler": "<key in the frozen python tool registry>"}`. **REST:** a named connection, a method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) and a path template whose `{name}` parts come from declared input properties (path parts are percent-encoded; the rest go in the query string for `GET` and `DELETE` and in a JSON body otherwise). **MCP:** `{"connection": "<name>", "tool": "<remote tool name>"}`.
+- A tool configuration **never contains a URL, a host, a header value or a secret** (ADR-0019). Input and output schemas use the existing restricted JSON Schema validator and limits (ADR-0009).
+
+### 5.2 Registration and kinds
+
+- **Python tools** are async callables registered in code at startup, `create_app(python_tools={...})`, into a frozen allowlist that mirrors `python_handlers` (ADR-0010). There is no HTTP registration and no dynamic import. A published version names a registered handler key.
+- **REST tools** call a **named connection** defined by the operator in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (section 7): base URL, optional auth by *environment-variable name*. Redirects are not followed. `http` is accepted only for loopback hosts and is rejected when the environment is `production`; other hosts require `https`. Responses are read with a hard byte cap and must be JSON.
+- **MCP tools** use the same connections file, **streamable HTTP only** (decision D7). At publish the server is contacted once to confirm the remote tool exists and to pin a hash of its advertised input schema; at execution a mismatch is `TOOL_SCHEMA_CHANGED` (pre-dispatch). Stdio servers are not supported in M5; whether subprocess transport can work under the selector-loop launcher on Windows is **untested and open** (section 11).
+- The MCP SDK is an **optional extra** (`mcp`), not part of the base install, like the provider SDKs.
+
+### 5.3 The invoker
+
+`ToolInvoker` is built per execution for one agent version: pinned allowlist, current policy, execution context (deadline, correlation id), the invocation collector and the executors. `HandlerRequest` gains an optional `tools: ToolInvoker | None = None`, so every existing handler and test runs unchanged. Order of checks for `invoke(key, arguments)`:
+
+1. key is in the pinned allowlist (`TOOL_NOT_PERMITTED`);
+2. the pinned published or archived version is loaded (`TOOL_NOT_FOUND` if it vanished);
+3. current operator restrictions: kind enabled, connection usable, `requires_approval`, invocation count and argument size limits (3.1.3);
+4. arguments frozen and validated against `input_schema` (`TOOL_INPUT_INVALID`, details sanitised);
+5. time slice (3.3);
+6. announcement (3.4) and dispatch through the kind's `ToolExecutor`;
+7. result size cap, JSON decode, output schema validation (`TOOL_OUTPUT_INVALID`, details dropped);
+8. resolution of the record and return of `ToolResult(data, trust="untrusted")`.
+
+### 5.4 Demonstration agents
+
+Registered by the demo host, not by the framework: one trusted Python handler `tool-runner` takes `{"tool": "<key>", "arguments": {...}}` and calls `request.tools.invoke(...)`. Four published agents wrap it, each pinning a different allowlist: one pinning a Python tool, one a REST tool, one an MCP tool, and one pinning nothing (to show the refusal). This is a demonstration pattern; a real handler would call fixed, named tools.
+
+## 6. API (provisional)
+
+Prompts: `POST /api/v1/prompts`, `GET /api/v1/prompts`, `GET /prompts/{id}`, `POST /prompts/{id}/versions`, `GET /prompts/{id}/versions[/{n}]`, `PUT /prompts/{id}/versions/{n}`, `POST …/publish`, `POST …/archive`, `POST …/versions/{n}/render`.
+Tools: the same shape under `/api/v1/tools`, plus `GET /api/v1/tools/kinds` (enabled kinds and connection names, never URLs or secrets). **No invoke endpoint** (D9).
+Agents: `config.tools: [{"key", "version"}]` (optional, default empty); `runtime_config.prompt` (section 4.4). `GET /api/v1/executions/{id}` gains an additive `tool_calls` list (sequence, tool key and version, kind, outcome, `dispatched`, error code, duration, byte counts; no payloads). Execution responses gain `prompt` and a `tool_calls` summary.
+`GET /api/v1/runtimes` is unchanged except that `details` may list enabled tool kinds.
+Errors use the existing envelope; new codes: `PROMPT_NOT_FOUND`, `PROMPT_RENDER_TOO_LARGE`, `PROMPT_VARIABLE_INVALID`, `TOOL_NOT_FOUND`, `TOOL_NOT_PERMITTED`, `TOOL_KIND_DISABLED`, `TOOL_CONNECTION_UNAVAILABLE`, `TOOL_APPROVAL_REQUIRED`, `TOOL_INPUT_INVALID`, `TOOL_OUTPUT_INVALID`, `TOOL_LIMIT_EXCEEDED`, `TOOL_TIMEOUT`, `TOOL_UNAVAILABLE`, `TOOL_SCHEMA_CHANGED`, `TOOL_OUTCOME_UNKNOWN`.
+
+`AgentConfig` gains `tools: tuple[ToolRef, ...] = ()`. **`config_schema_version` is `2` only when `tools` is non-empty and `1` otherwise**, so a stored configuration that uses neither tools nor a prompt reference is byte-identical to v0.4.0 and an existing M4 inline configuration works unchanged on M5 (a v0.4.0 reader refuses any `config_schema_version` above 1, `postgres/mappers.py:107`). The outer version is **not** a compatibility promise for M5 features: a configuration that carries a prompt reference keeps `config_schema_version` 1 and `llm_config_version` 1 but requires an M5-aware runtime; a v0.4.0 runtime refuses the unknown `prompt` field when parsing, it does not ignore it. `AgentConfigRequest` is strict (unknown fields forbidden), so the new field is added explicitly.
+
+## 7. Settings (provisional)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS` | 8000 (max 32000) | Rendered prompt bound |
+| `RUN_AGENTIC_TOOLS_ENABLED_KINDS` | empty (no tool executes) | Subset of `python`, `rest`, `mcp` |
+| `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` | unset | JSON file of named connections |
+| `RUN_AGENTIC_TOOLS_MAX_ARGUMENT_BYTES` / `_MAX_RESULT_BYTES` | 64 KiB / 256 KiB | Hard caps |
+| `RUN_AGENTIC_TOOLS_DEFAULT_TIMEOUT_SECONDS` / `_MIN_INVOCATION_SECONDS` | 10 / 1 | Time slice rules |
+| `RUN_AGENTIC_TOOLS_MAX_INVOCATIONS_PER_EXECUTION` | 8 | Bound per execution |
+
+Connections file (read once at startup; never contains a secret value):
+
+```json
+{"connections": [
+  {"name": "orders-test", "kind": "rest", "base_url": "http://127.0.0.1:8801",
+   "auth": {"header": "Authorization", "secret_env": "ORDERS_TEST_TOKEN", "prefix": "Bearer "}},
+  {"name": "mcp-test", "kind": "mcp", "url": "http://127.0.0.1:8802/mcp"}
+]}
+```
+
+`secret_env` names a process environment variable; the value is read at startup into a secret holder that is never logged or returned, and a missing variable makes the connection unusable (`TOOL_CONNECTION_UNAVAILABLE`), not the server unbootable. Startup fails with one sanitised reason if the file is malformed. The connections file and `.env*` files are not read by Claude or by tests that print them (CLAUDE.md section 11).
+
+## 8. Persistence: revision `0003` (specified now, implemented in Phase 8)
+
+Revision 0002 is **not** sufficient: it adds only LLM attempt columns and `agent_execution_attempts`. Agent references (`tools`, `prompt`) need **no DDL**: `agent_versions.config` is JSONB and its only CHECK requires the four existing top-level keys (`input_schema`, `output_schema`, `runtime_config`, `execution`) to be present, so an additional `tools` key is allowed, and `config_schema_version` is its own column that only has to be at least 1 (`models.py`, `config_shape` and `config_schema_version_positive`). The Postgres mapper must be extended to write and read `tools` (`config_document` and `config_from`).
+
+Revision `0003` adds, all additive (no existing row or column changes, nothing backfilled), with the same owner-role and grants model as 0001 and 0002:
+
+- `run_core.prompts`: `prompt_id uuid pk`, `key varchar(63) unique` (agent key pattern CHECK), `revision int`, `last_version_number int`, `created_at`, `updated_at`, `archived_at`.
+- `run_core.prompt_versions`: `version_id uuid pk`, `prompt_id fk (restrict)`, `number`, `status`, `display_name`, `description`, folded search columns, `config_schema_version smallint`, `config jsonb`, `revision`, timestamps; `unique(prompt_id, number)`, `unique(version_id, prompt_id, number)`, the same status and lifecycle-timestamp CHECKs, a partial unique index for one draft per prompt, and a `config_shape` CHECK requiring `system`, `variables`.
+- `run_core.tools` and `run_core.tool_versions`: the same structure; `tools` additionally has `kind varchar(16)` with `CHECK (kind IN ('python','rest','mcp'))`; `tool_versions.config` requires `input_schema`, `output_schema`, `side_effect`, `requires_approval`, `binding`.
+- `run_core.tool_invocations`: primary key `(execution_id, sequence)`, `execution_id` references `agent_executions` (restrict); `tool_key`, `tool_version`, `tool_version_id` (references `tool_versions`), `kind`, `side_effect`, `state` (`in_flight` or `resolved`), `outcome`, `dispatched boolean`, `error_code`, `announced_at`, `resolved_at`, `duration_ms`, `argument_bytes`, `result_bytes`; CHECKs tie `state`, `outcome` and `resolved_at` together; a trigger permits exactly one `in_flight` to resolved transition and refuses any change to a resolved row (as in 0002). **No column can hold an argument, result, URL or message.**
+- Grants to `run_agentic_app`: SELECT, INSERT, UPDATE on the new tables, no DELETE, TRUNCATE or DDL; the invocation table's UPDATE is limited by its trigger.
+- `agent_executions` is **not changed**: the prompt a run used is derived from the immutable pinned agent version.
+
+`upgrade` is one revision. `downgrade` drops the new tables (destructive: prompts, tools and invocation history are lost) and runs only behind `ensure_destructive_allowed` (database name, role and disposable marker must agree). The application requires exactly `0003` from Phase 8 on; until then it still requires `0002`. A v0.4.0 build refuses a `0003` database (`DATABASE_SCHEMA_INCOMPATIBLE`), so the order is migrate first, then deploy. Memory mode is available for every phase before 8.
+
+## 9. Phases and acceptance criteria
+
+| Ph | Deliverable | Acceptance (measurable) |
+|---|---|---|
+| 0 | This specification, ADR-0018 and 0019, roadmap and CLAUDE.md sync, verification of assumptions | Documents reviewed and approved; section 11 filled from the checkout |
+| 1 | Prompt registry on memory adapters, `/prompts` API, render dry run. **First user-visible result.** | See section 9.1 |
+| 2 | `prompt` reference in `llm` agents, `PromptResolver`, fake `echo-prompt` | An agent pinned to v1 still renders v1 after v2 is published; an unresolved pin fails publish with 422; inline-instruction agents are byte-identical; M4 suites unchanged |
+| 3 | `user_text` and user templates in the three adapters | `user_text=None` leaves every adapter request identical to v0.4.0 (existing adapter tests pass unmodified); with it set, the user message is the rendered text and `input` is not sent |
+| 4 | Tool registry, invoker core, Python tools | Argument and result violations give `TOOL_INPUT_INVALID` and `TOOL_OUTPUT_INVALID`; announcement-before-dispatch and fail-closed proven with a failing history double; nothing logged (sentinel test) |
+| 5 | `AgentConfig.tools`, `HandlerRequest.tools`, allowlist, execution context collector | Unpinned call gives `TOOL_NOT_PERMITTED`; operator restrictions applied to an older published agent; existing handlers unchanged |
+| 6 | REST tools against a local test server | Success, 4xx, 5xx, timeout, oversized body, redirect refused, unknown connection; ambiguous outcome never retried |
+| 7 | MCP tools (streamable HTTP) against a local test server | Success, remote error, schema drift refused, server down |
+| 8 | Revision `0003`, PostgreSQL adapters, startup check, reconciliation | Shared contract suites green on `run_agentic_test`; upgrade and guarded downgrade verified; stale `in_flight` becomes `outcome_unknown` |
+| 9 | Demo script, manual guide, acceptance review, version `0.5.0` on the branch | Every row of section 10 met or listed as a limitation |
+
+Compatibility checks at every phase: the full M1-M4 suite unchanged and green; a v0.4.0-shaped agent configuration registers, publishes and executes identically; `POST /agents/mock/execute` unchanged; the OpenAPI diff is additive only; a revision-0002 execution row reads correctly; `AgentRepository` and `ExecutionHistoryRepository` contract suites pass unmodified.
+
+### 9.1 Phase 1 acceptance criteria
+
+1. `POST /api/v1/prompts` registers a prompt with a draft version 1 (201, `Location` header); a duplicate key is 409; an invalid key or template is 422 listing field locations only.
+2. The lifecycle matches agents: one draft at a time; `publish` and `archive` require the current `expected_revision`; a stale revision is 409; `PUT` on a published or archived version is 409 `VERSION_IMMUTABLE`.
+3. Listing supports the M2 filters, deterministic sorting and pagination.
+4. `render` returns the exact expected text for a declared-variable set (golden tests) and never calls a provider (asserted with a provider double that fails if touched).
+5. `render` rejects, with 422 and without echoing any submitted value: an undeclared variable, a missing required variable, a wrong type, an over-length value, a value containing NUL, an unterminated or undeclared placeholder, and output above the rendered cap (`PROMPT_RENDER_TOO_LARGE`).
+6. A value that contains `{{other}}` is inserted verbatim and not expanded.
+7. The in-memory repository passes a new contract suite written against the `PromptRepository` port (reusable against PostgreSQL in Phase 8); concurrent publish of one draft has exactly one winner.
+8. No template, variable value or rendered text appears in any log record (sentinel test).
+9. Lifecycle code moved to `domain/lifecycle.py` changes nothing: the M2 agent tests and contract suites pass unmodified, and the OpenAPI diff for existing paths is empty.
+10. `uv run ruff check`, `ruff format --check` and `pytest` pass; no new runtime dependency.
+
+## 10. Acceptance mapping
+
+| Requirement | Automated check | Manual observation |
+|---|---|---|
+| Prompts registered, versioned, published | Prompt contract suite, API tests | Walkthrough steps 2-4 |
+| Prompt variables, bounds, testing | Renderer and render-endpoint tests | Step 3 |
+| Prompts referenced by agents; pinning | Publish-pin, v1 versus v2 tests; inline-preservation test | Steps 5-6 |
+| Tools registered and versioned | Tool contract suite | Step 7 |
+| Python, REST and MCP tools work | Phases 4, 6, 7 against local servers; demo-agent test | Step 8 |
+| Argument and output validation | Invoker tests per kind | Step 9 |
+| Allowlists and permissions | Unpinned call, approval-required, operator-restriction tests | Step 10 |
+| Single deadline, record-before-dispatch, no replay | Failing-history double, ambiguous-outcome test, reconcile test | Step 11 |
+| Output untrusted, no payload in logs or history | Envelope and sentinel tests | Step 8 |
+| Existing behaviour preserved | Full M1-M4 suite; adapter suites unmodified; OpenAPI diff | `uv run pytest -q` |
+| Persistence | Contract suites and restart test on `run_agentic_test` | Step 13: the same execution ID read after restart |
+
+Phase 9 also checks the limits that are verified only offline (section 11) and states them in the acceptance review.
+
+## 11. Verified assumptions (Phase 0, from the checkout at `71d60fd`)
+
+| Assumption | Finding |
+|---|---|
+| REST client dependency | The locked HTTP client is **`httpx2` 2.18.1** (`uv.lock`). It is declared only in the `dev` dependency group (`pyproject.toml`) and arrives transitively through the `openai` 3.66.0 SDK and `mcp` 2.3.0. The **base install has no HTTP client**, so REST tools need an explicit runtime dependency (proposal: declare `httpx2` in a new optional extra with the MCP SDK, and justify it in ADR-0019). The provider adapters already silence the `httpx2` logger. Nothing in `src/` imports `httpx2` directly today. |
+| How providers build messages | All three real adapters send the instructions in a separate system field and serialise `request.input` with `json.dumps` into the single user message (OpenAI `instructions` plus a user input item; Anthropic `system` plus a user message; Bedrock `system` plus a user content text). The fake provider hashes instructions plus the input. A `user_text` field therefore needs three small, symmetric changes (section 4.5). |
+| Database checks on agent config | `agent_versions` constrains only `jsonb_typeof(config) = 'object'`, the presence of four top-level keys (`?&`), and `config_schema_version >= 1`. It does **not** constrain `runtime_config` contents or reject additional top-level keys, so `tools` and the `prompt` reference need no DDL. The mapper writes a fixed key set and must be extended; `config_from` refuses `config_schema_version` above the code's constant, which is why version 2 is written only when `tools` are present. |
+| `mcp` SDK availability | `mcp` 2.3.0 is already in the lock (through `openai-agents`, part of the `openai` extra) and depends on `httpx2`, `pydantic`, `jsonschema`, `starlette`, `uvicorn` and, on Windows, `pywin32`. It is not a base dependency. An independent `mcp` extra is needed. |
+| Python 3.12, uv | `uv` is not on the Git Bash PATH of this machine; use the README's `py -3.12 -m uv` form. |
+
+**Not verified, kept open:**
+
+1. **MCP over stdio under the selector-loop launcher on Windows.** `loops.py` returns `asyncio.SelectorEventLoop`; asyncio subprocess support on Windows is believed to need the proactor loop. Not tested; stdio is out of M5 scope for this reason.
+2. **The MCP streamable HTTP client and server on the selector loop on Windows**, including the `pywin32` transitive requirement. To be proven by the Phase 7 spike before any other MCP work; if it fails, MCP is reported as a limitation, not marked complete.
+3. **Behaviour of `httpx2` under the selector loop** for the REST executor: the provider adapters already run on that loop with mocked transports only, so real socket behaviour on Windows is also unproven; the Phase 6 local-server tests are the first evidence.
+4. **The exact MCP protocol revision and SDK API surface** (`mcp` 2.3.0): to be read from the installed package in Phase 7, not assumed.
+5. **Live provider behaviour** of the `user_text` change (M4 live acceptance is still pending).
+
+## 12. Roadmap requirement versus design choice
+
+| Source | Content |
+|---|---|
+| **Roadmap requirement** | Prompt Registry, system prompts, user prompt templates, prompt variables, versioning, published versions, prompt testing; Tool Registry, Python, REST and MCP tools; validation of arguments and outputs; permissions and execution policies; tool output treated as untrusted; REST and MCP tools work against test servers |
+| **Design choices of this specification** | Exact pins (D2), strict `{{name}}` engine (D4), constants-only system variables (D5), `user_text` (D6), streamable HTTP MCP only (D7), operator-named connections and secret-by-name (D8), no standalone invoke endpoint (D9), approval-required fail-closed (D10), invocation records in M5 (D11), archived pins keep working under current restrictions (D12), no retries (D13), one late revision `0003` (D3), `config_schema_version` 2 only with tools |
+
+## 13. Planned manual walkthrough (provisional; delivered in Phase 9)
+
+The guide will live at `docs/testing/m5-manual-walkthrough.md` (index `docs/testing/README.md`), with an automated mirror `scripts/demo/m5_demo.py` and `tests/api/test_m5_demo_script.py`. Python tools and handlers can be registered only in code, so the walkthrough starts a **demo host** (`scripts/demo/m5_demo_host.py`) that embeds the same application with the memory or PostgreSQL backend, the fake provider, the `tool-runner` handler, a Python demo tool, and local REST (`127.0.0.1:8801`) and MCP (`127.0.0.1:8802`) test servers. Everything else is done in Swagger (`/docs`) or PowerShell.
+
+Setup (from `run-agentic-core`; replace `uv` by `py -3.12 -m uv` if it is not on PATH). The MCP SDK needs its extra:
+
+```powershell
+uv sync --frozen --python 3.12 --extra mcp          # provisional extra name (also pulls the REST client)
+uv run python scripts\demo\m5_demo_host.py          # leave running; prints the base URL
+$api = "http://127.0.0.1:8000/api/v1"
+function J($o) { $o | ConvertTo-Json -Depth 10 }
+```
+
+| # | Do | Copy | Proof |
+|---|---|---|---|
+| 1 | Open `/docs`. `GET /runtimes`, `GET /tools/kinds` | none | `llm`, `mock`, `python` present; kinds and connection names listed, no URLs |
+| 2 | `POST /prompts` (below) | `$promptId`, version `revision` | 201, version 1 DRAFT |
+| 3 | `POST /prompts/$promptId/versions/1/render`, then again with an undeclared variable | none | Rendered text; second call 422 without echoing the value |
+| 4 | Publish version 1 with `expected_revision`; `PUT` the same version | none | PUBLISHED; the PUT is 409 |
+| 5 | Register and publish the `llm` agent pinning `refund-policy` v1; execute | `$agentId`, `$executionId` | Output shows the rendered prompt; response names `refund-policy` v1 |
+| 6 | Publish prompt version 2; execute the same agent again | none | Still version 1 (pinned) |
+| 7 | Register and publish the Python tool, a REST tool, an MCP tool (bodies in the guide) | `$toolId` each | Each version PUBLISHED; creating a REST tool for an unknown connection fails publish with 422 |
+| 8 | Publish demo agents `demo-python-tool`, `demo-rest-tool`, `demo-mcp-tool`, each pinning one tool; execute each with `{"tool": "<key>", "arguments": {...}}` | `$executionId` each | Each completes; `GET /executions/$executionId` lists one tool call with sizes and outcome, no payloads |
+| 9 | Execute `demo-rest-tool` with arguments that violate the schema; then ask the REST test server for its `/orders/bad` answer | none | `TOOL_INPUT_INVALID` (nothing sent); `TOOL_OUTPUT_INVALID` (delivered) |
+| 10 | Execute `demo-python-tool` asking for the REST tool's key | none | `TOOL_NOT_PERMITTED`, record `not_dispatched`; execution FAILED |
+| 11 | Stop the REST test server (the host prints the command); execute `demo-rest-tool` | `$executionId` | 502 envelope; invocation `not_dispatched` (refused) or `outcome_unknown` (lost), never retried |
+| 12 | Restart the host on PostgreSQL (`run_agentic_test` only; migrate it to `0003` beforehand with the documented migrator role) | none | Host starts only at revision `0003` |
+| 13 | `GET /executions/$executionId` for an ID copied **before** the restart | the same `$executionId` | The same record returns, with its tool calls and prompt reference |
+
+Step 2 (provisional JSON):
+
+```powershell
+$prompt = Invoke-RestMethod -Method Post "$api/prompts" -ContentType "application/json" -Body (J @{
+  key = "refund-policy"
+  config = @{ display_name = "Refund policy"; description = "demo"
+    system = "You are a {{tone}} refund assistant."
+    variables = @(@{ name = "tone"; type = "string"; required = $true; max_length = 40 }) } })
+$promptId = $prompt.prompt.prompt_id          # copy
+$promptRevision = $prompt.version.revision    # copy
+```
+
+Nothing in this walkthrough reads a credentials file or prints a secret; the demo host uses only the fake provider and loopback test servers.
