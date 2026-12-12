@@ -159,6 +159,10 @@ restart and readback) runs offline with `python scripts/demo/m4_demo.py` (dispos
 `--backend memory` needs none). **No live provider call has been made yet**; the adapters are
 verified against mocked transports only (`docs/specifications/004-llm-gateway.md`, sections 8, 10, 11).
 
+### Prompt Registry (M5, Phase 1)
+
+`/api/v1/prompts` registers, versions, publishes and previews prompt templates (`{{variable}}` placeholders, strict single-pass rendering, a size cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`). Prompts are stored **in memory** and lost on restart; with the PostgreSQL backend the prompt endpoints answer 503 until M5 Phase 8 adds revision `0003`. Agents cannot reference prompts yet (Phase 2). Contract: [docs/api/README.md](docs/api/README.md); design: [specification 005](docs/specifications/005-prompt-and-tool-management.md).
+
 ## Configuration
 
 All framework settings use the `RUN_AGENTIC_` prefix; see [.env.example](.env.example) (kept in sync with the code by a test). External tracing is disabled and cannot be enabled in M1. Vendor variables (for example `OPENAI_AGENTS_DISABLE_TRACING`) are documented separately in that file. **Never commit `.env` or API keys.**

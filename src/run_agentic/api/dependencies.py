@@ -11,9 +11,11 @@ from run_agentic.application.execute_agent import ExecuteAgentUseCase
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.execution_history import ExecutionHistoryService
 from run_agentic.application.ports import AgentRuntime
+from run_agentic.application.prompt_registry import PromptRegistryService
 from run_agentic.application.readiness import ReadinessService
 from run_agentic.core.config import Settings
 from run_agentic.domain.agents import AgentDefinition
+from run_agentic.domain.errors import PromptRegistryUnavailableError
 from run_agentic.infrastructure.mock_runtime import MOCK_AGENT_DEFINITION, MockAgentRuntime
 
 
@@ -87,3 +89,15 @@ ExecutionHistoryServiceDep = Annotated[
     ExecutionHistoryService, Depends(get_execution_history_service)
 ]
 ReadinessServiceDep = Annotated[ReadinessService, Depends(get_readiness_service)]
+
+
+# --- M5 prompt registry -----------------------------------------------------------------------
+
+
+def get_prompt_registry(container: ContainerDep) -> PromptRegistryService:
+    if container.prompt_registry is None:
+        raise PromptRegistryUnavailableError
+    return container.prompt_registry
+
+
+PromptRegistryDep = Annotated[PromptRegistryService, Depends(get_prompt_registry)]

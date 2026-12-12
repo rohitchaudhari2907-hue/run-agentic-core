@@ -296,6 +296,59 @@ class LlmBudgetExceededError(LlmError):
     default_message = "The execution would exceed its cost budget; nothing was sent."
 
 
+# --- prompt registry (M5) ---------------------------------------------------------------
+#
+# Details name declared variables and fixed vocabulary only: never template text, submitted
+# values or rendered output.
+
+
+class PromptNotFoundError(RunAgenticError):
+    code = "PROMPT_NOT_FOUND"
+    default_message = "The prompt was not found."
+
+
+class PromptVersionNotFoundError(RunAgenticError):
+    code = "PROMPT_VERSION_NOT_FOUND"
+    default_message = "The prompt version was not found."
+
+
+class PromptKeyConflictError(RunAgenticError):
+    code = "PROMPT_KEY_CONFLICT"
+    default_message = "A prompt with this key already exists."
+
+
+class PromptIdConflictError(RunAgenticError):
+    code = "PROMPT_ID_CONFLICT"
+    default_message = "A prompt with this identifier already exists."
+
+
+class PromptArchivedError(RunAgenticError):
+    code = "PROMPT_ARCHIVED"
+    default_message = "The prompt is archived and cannot be modified."
+
+
+class InvalidPromptConfigurationError(RunAgenticError):
+    code = "INVALID_PROMPT_CONFIGURATION"
+    default_message = "The prompt configuration is invalid."
+
+
+class PromptVariableInvalidError(RunAgenticError):
+    code = "PROMPT_VARIABLE_INVALID"
+    default_message = "The supplied variables do not satisfy the prompt's declared variables."
+
+
+class PromptRenderTooLargeError(RunAgenticError):
+    code = "PROMPT_RENDER_TOO_LARGE"
+    default_message = "The rendered prompt exceeds the allowed size."
+
+
+class PromptRegistryUnavailableError(PersistenceUnavailableError):
+    """The selected storage backend has no prompt storage yet (PostgreSQL before revision 0003)."""
+
+    code = "PROMPT_REGISTRY_UNAVAILABLE"
+    default_message = "The prompt registry is not available with the selected storage backend yet."
+
+
 # --- startup / programming errors -------------------------------------------------------
 
 

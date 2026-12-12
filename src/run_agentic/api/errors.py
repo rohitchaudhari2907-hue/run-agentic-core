@@ -59,6 +59,16 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.LlmRateLimitedError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.LlmQuotaExhaustedError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.LlmProviderUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    # M5 prompt registry
+    domain_errors.PromptNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.PromptVersionNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.PromptKeyConflictError: HTTPStatus.CONFLICT,
+    domain_errors.PromptIdConflictError: HTTPStatus.CONFLICT,
+    domain_errors.PromptArchivedError: HTTPStatus.CONFLICT,
+    domain_errors.InvalidPromptConfigurationError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.PromptVariableInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.PromptRenderTooLargeError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.PromptRegistryUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
     # AgentOutputInvalidError, AgentExecutionError, PersistenceError, ExecutionIdConflictError
     # and unmapped errors fall back to 500.
 }

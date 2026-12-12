@@ -185,6 +185,12 @@ class Settings(_SecretSafeSettings):
     llm_fallback_enabled: bool = Field(
         default=False, description="Operator opt-in for the fallback routes of published agents."
     )
+    prompts_max_rendered_chars: int = Field(
+        default=8000,
+        ge=1,
+        le=32_000,
+        description="Upper bound of each rendered prompt text (system and user), in characters.",
+    )
     llm_max_attempts: int = Field(default=3, ge=1, le=3)
     llm_max_output_tokens: int = Field(default=4096, ge=1, le=131_072)
     llm_max_cost_per_execution_usd: str | None = Field(

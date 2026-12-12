@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from run_agentic.api.v1 import agents, executions, health, mock_agent, runtimes
+from run_agentic.api.v1 import agents, executions, health, mock_agent, prompts, runtimes
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(health.router)
@@ -11,3 +11,4 @@ api_v1_router.include_router(mock_agent.router)
 api_v1_router.include_router(agents.router)
 api_v1_router.include_router(runtimes.router)
 api_v1_router.include_router(executions.router)
+api_v1_router.include_router(prompts.router)

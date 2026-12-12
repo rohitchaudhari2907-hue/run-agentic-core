@@ -28,6 +28,11 @@ _TAGS = [
     {"name": "Executions", "description": "Read-only execution history."},
     {"name": "Agents", "description": "Agent execution."},
     {
+        "name": "Prompt Registry",
+        "description": "Register, version, publish, archive and preview prompt templates (M5). "
+        "Storage is in memory (lost on restart) until PostgreSQL support arrives in a later phase.",
+    },
+    {
         "name": "Agent Management",
         "description": "Register, version, publish, archive and execute agents. "
         "State is durable with the PostgreSQL backend and lost on restart in memory mode.",

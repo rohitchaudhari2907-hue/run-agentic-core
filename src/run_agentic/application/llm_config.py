@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Final
 
+from run_agentic.domain.credential_text import looks_like_credential
 from run_agentic.domain.errors import ErrorIssue, InvalidAgentConfigurationError
 from run_agentic.domain.json_types import JsonObject
 from run_agentic.domain.llm import (
@@ -39,16 +40,6 @@ MAX_AGENT_ATTEMPTS: Final = 3
 DEFAULT_AGENT_ATTEMPTS: Final = 2
 STRUCTURED_OUTPUT_MODES: Final = ("strict", "validated")
 _COST_PATTERN: Final = re.compile(r"^\d{1,6}(\.\d{1,6})?$")
-
-# Text that looks like a credential is refused in instructions (defence in depth: credentials
-# belong in the server environment, never in agent configuration or PostgreSQL).
-_CREDENTIAL_PATTERNS: Final = (
-    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bASIA[0-9A-Z]{16}\b"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{20,}"),
-)
 
 _MODEL_REF_SCHEMA: Final[JsonObject] = {
     "type": "object",
@@ -301,7 +292,7 @@ def parse_llm_config(runtime_config: JsonObject, policy: LlmPolicy) -> LlmAgentC
         instructions = ""
     elif len(instructions) > MAX_INSTRUCTIONS_CHARS:
         p.fail(("instructions",), f"Must be at most {MAX_INSTRUCTIONS_CHARS} characters.", "limit")
-    elif any(pattern.search(instructions) for pattern in _CREDENTIAL_PATTERNS):
+    elif looks_like_credential(instructions):
         p.fail(
             ("instructions",),
             "Must not contain credentials; configure provider secrets on the server.",

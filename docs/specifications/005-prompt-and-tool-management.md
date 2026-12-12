@@ -1,6 +1,6 @@
 # Specification 005 - Prompt and Tool Management (M5)
 
-Status: **accepted for implementation; Phase 0 (documentation only) done.** Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Nothing in this specification is implemented yet. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
+Status: **in progress.** Phase 0 (documentation) and **Phase 1 (the prompt registry, memory mode only)** are done and verified; M5 as a whole is not complete. Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Phases 2-9 are not implemented. With the PostgreSQL backend the prompt endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until Phase 8 (revision `0003`); agent prompt pinning begins in Phase 2. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
 
 ## 1. Goal and roadmap acceptance
 
@@ -220,7 +220,7 @@ Revision `0003` adds, all additive (no existing row or column changes, nothing b
 | Ph | Deliverable | Acceptance (measurable) |
 |---|---|---|
 | 0 | This specification, ADR-0018 and 0019, roadmap and CLAUDE.md sync, verification of assumptions | Documents reviewed and approved; section 11 filled from the checkout |
-| 1 | Prompt registry on memory adapters, `/prompts` API, render dry run. **First user-visible result.** | See section 9.1 |
+| 1 | Prompt registry on memory adapters, `/prompts` API, render dry run. **First user-visible result.** | **Done (memory mode).** See sections 9.1 and 14 |
 | 2 | `prompt` reference in `llm` agents, `PromptResolver`, fake `echo-prompt` | An agent pinned to v1 still renders v1 after v2 is published; an unresolved pin fails publish with 422; inline-instruction agents are byte-identical; M4 suites unchanged |
 | 3 | `user_text` and user templates in the three adapters | `user_text=None` leaves every adapter request identical to v0.4.0 (existing adapter tests pass unmodified); with it set, the user message is the rendered text and `input` is not sent |
 | 4 | Tool registry, invoker core, Python tools | Argument and result violations give `TOOL_INPUT_INVALID` and `TOOL_OUTPUT_INVALID`; announcement-before-dispatch and fail-closed proven with a failing history double; nothing logged (sentinel test) |
@@ -330,3 +330,16 @@ $promptRevision = $prompt.version.revision    # copy
 ```
 
 Nothing in this walkthrough reads a credentials file or prints a secret; the demo host uses only the fake provider and loopback test servers.
+
+## 14. Phase 1 verification summary (memory mode)
+
+All ten criteria of section 9.1 are met in memory mode. With the PostgreSQL backend the prompt endpoints return `503 PROMPT_REGISTRY_UNAVAILABLE` (no silent fallback to memory) until Phase 8 adds revision `0003` and the PostgreSQL adapter; agents cannot reference prompts until Phase 2.
+
+- **Full suite on the final tree:** 1863 passed, 3 skipped (the three opt-in live-provider smoke tests). Ruff check and format check clean. **Coverage was not measured in this run and no percentage is reported.**
+- **New tests:** the reusable `PromptRepository` contract suite (27 tests, including one-winner concurrency for publish, draft creation and key registration), prompt domain tests (51: template grammar, configuration validation, strict single-pass rendering, the exact size cap and one character beyond it, error details that never contain template text or submitted values), prompt API tests, and lifecycle re-export tests.
+- **Rendering makes zero provider calls:** asserted with a counting fake provider and a counting gateway.
+- **Existing route-list test changed:** `tests/api/test_agents_contract_and_security.py::test_openapi_operations_match_the_approved_plan_exactly` pins the exact set of API operations, so it was extended with `M5_APPROVED_OPERATIONS` (the 11 prompt operations): operations 17 to 28, URL paths 14 to 22. No other existing test was changed.
+- **OpenAPI compatibility, verified separately:** `tests/api/test_openapi_compatibility.py` compares the live schema with `tests/api/baseline/openapi_v0_4_0.json`, generated from the released v0.4.0 code before any M5 change. All 17 baseline operations and all 39 baseline schemas are identical; only `/api/v1/prompts...` paths and the `Prompt Registry` tag were added.
+- **Compatibility:** the M2, M3 and M4 test and contract files are byte-identical to v0.4.0 (`git diff v0.4.0` is empty for them); the PostgreSQL integration tests ran against the disposable `run_agentic_test` database and passed; `run_agentic_db` was not touched. No runtime dependency and no migration were added.
+- **Manual walkthrough:** the six Swagger steps (create, render, invalid variable, stale and valid publish, rejected edit) were run against a real server in memory mode and matched the documented statuses.
+- **Limits:** prompts are lost on restart (memory mode); a literal `{{` cannot be written in a template.

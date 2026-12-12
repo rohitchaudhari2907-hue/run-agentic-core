@@ -23,9 +23,11 @@ from run_agentic.application.ports import (
     AgentRepository,
     ExecutionHistoryRepository,
     LlmProviderClient,
+    PromptRepository,
     ReadinessProbe,
     RuntimeProvider,
 )
+from run_agentic.application.prompt_registry import PromptRegistryService
 from run_agentic.application.python_handlers import (
     PythonAgentHandler,
     PythonHandlerRegistry,
@@ -37,6 +39,7 @@ from run_agentic.application.validation_executor import ValidationExecutor
 from run_agentic.core.config import ProviderCredentials, Settings
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
+from run_agentic.infrastructure.in_memory_prompt_repository import InMemoryPromptRepository
 from run_agentic.infrastructure.json_schema_validator import JsonSchemaValidatorAdapter
 from run_agentic.infrastructure.llm.price_table import PriceTableError, load_price_table
 from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
@@ -60,6 +63,9 @@ class PersistenceBundle:
     """Awaited once by the lifespan before serving (raises ``StartupFailedError``)."""
     aclose: Callable[[], Awaitable[None]] | None = None
     """Releases connections (PostgreSQL); safe to call more than once."""
+    prompts: PromptRepository | None = None
+    """M5 prompt storage. ``None`` means the backend has none yet (PostgreSQL until revision
+    0003, Phase 8): the prompt endpoints then answer 503 instead of silently using memory."""
 
 
 def build_memory_persistence(settings: Settings) -> PersistenceBundle:
@@ -68,7 +74,12 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         capacity=settings.memory_execution_history_limit,
         pressure_grace=timedelta(seconds=settings.execution_recovery_grace_seconds),
     )
-    return PersistenceBundle(repository, history, MemoryReadinessProbe(repository, history))
+    return PersistenceBundle(
+        repository,
+        history,
+        MemoryReadinessProbe(repository, history),
+        prompts=InMemoryPromptRepository(),
+    )
 
 
 def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
@@ -209,6 +220,7 @@ class Container:
     reconciler: ReconcileStaleExecutionsUseCase
     readiness: ReadinessService
     llm_gateway: LlmGateway | None = None
+    prompt_registry: PromptRegistryService | None = None
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -301,4 +313,11 @@ def build_container(
             persistence.readiness, timeout_seconds=settings.readiness_timeout_seconds
         ),
         llm_gateway=gateway,
+        prompt_registry=(
+            PromptRegistryService(
+                persistence.prompts, max_rendered_chars=settings.prompts_max_rendered_chars
+            )
+            if persistence.prompts is not None
+            else None
+        ),
     )

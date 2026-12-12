@@ -47,3 +47,20 @@ For `runtime_type: "llm"` agents `POST /agents/{id}/execute` adds `model`, `atte
 New error codes (specification 004, section 3): `LLM_REFUSED` and `LLM_CONTENT_FILTERED` (422), `LLM_INPUT_TOO_LARGE` and `LLM_BUDGET_EXCEEDED` (422), `LLM_ROUTE_NOT_ALLOWED` (409), `LLM_OUTPUT_INCOMPLETE`, `LLM_REQUEST_REJECTED` and `LLM_OUTCOME_UNKNOWN` (502), `LLM_PROVIDER_AUTH_FAILED`, `LLM_PROVIDER_NOT_CONFIGURED`, `LLM_RATE_LIMITED` (with `Retry-After`), `LLM_QUOTA_EXHAUSTED` and `LLM_PROVIDER_UNAVAILABLE` (503).
 
 Readiness (`GET /health/ready`) reports `schema: schema_incompatible` for any revision other than `0002`; an M3 database must be migrated explicitly first.
+
+## Prompt Registry (M5 Phase 1)
+
+Additive: the prompt endpoints are the only new operations; every v0.4.0 operation and schema is unchanged (`tests/api/test_openapi_compatibility.py` compares them with a baseline generated from the released code). Prompts follow the agent lifecycle (draft, published, archived; optimistic `expected_revision`; one draft at a time; published versions immutable). Storage is **in memory** (lost on restart, per application instance); with the PostgreSQL backend the endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until revision `0003` (M5 Phase 8).
+
+| Method and path | Purpose | Notes |
+|---|---|---|
+| `POST /api/v1/prompts` | Register | 201 + `Location`; body `{key, config:{display_name, description, system, user_template?, variables[]}}`; creates DRAFT version 1; 409 `PROMPT_KEY_CONFLICT`; 422 `INVALID_PROMPT_CONFIGURATION` (locations only). |
+| `GET /api/v1/prompts` | List | `q`, `status`, `key`, `sort`, `limit` 1-100, `offset`; same semantics as `GET /agents`. |
+| `GET /api/v1/prompts/{id}` | One prompt | `revision` is the `expected_prompt_revision` for drafts and archiving. |
+| `POST /api/v1/prompts/{id}/archive` | Archive prompt | Irreversible; archives every version; 409 `PROMPT_ARCHIVED` afterwards. |
+| `GET/POST /api/v1/prompts/{id}/versions` | List / create draft | The draft copies a base version (default latest); 409 `DRAFT_ALREADY_EXISTS`. |
+| `GET/PUT /api/v1/prompts/{id}/versions/{n}` | Read / replace a draft | `expected_revision`; 409 `VERSION_CONFLICT` (stale) or `VERSION_IMMUTABLE` (not a draft). |
+| `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`; 409 `INVALID_STATE_TRANSITION` for an illegal move. |
+| `POST .../versions/{n}/render` | Dry-run preview | `{variables}`; any version, drafts included; no provider is called, nothing is stored or logged. 200 `{system, user_text, system_chars, user_chars, variables_used, max_rendered_chars}`; 422 `PROMPT_VARIABLE_INVALID` (details name declared variables only, never values) or `PROMPT_RENDER_TOO_LARGE` (cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`, default 8000, counted in characters; exactly the cap is allowed). |
+
+Template language: `{{name}}` placeholders for declared variables (string, integer, number, boolean) and nothing else. Substitution is single pass, so a value containing `{{other}}` stays literal. Agents cannot reference prompts yet (M5 Phase 2).

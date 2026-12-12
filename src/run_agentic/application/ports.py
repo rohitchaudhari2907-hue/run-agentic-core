@@ -27,6 +27,14 @@ from run_agentic.domain.llm import (
     ModelRef,
     ProviderCapabilities,
 )
+from run_agentic.domain.prompts import (
+    Prompt,
+    PromptConfig,
+    PromptQuery,
+    PromptSnapshot,
+    PromptSummary,
+    PromptVersion,
+)
 
 
 class AgentRuntime(Protocol):
@@ -277,3 +285,66 @@ class LlmProviderClient(Protocol):
         """Sanitised problems that stop this provider from enforcing ``schema``; empty if ok."""
 
     async def invoke(self, request: LlmRequest) -> LlmResponse: ...
+
+
+# --- M5: prompt registry port ---------------------------------------------------------------
+
+
+class PromptRepository(Protocol):
+    """Persistence port for prompts and their versions (same rules as :class:`AgentRepository`).
+
+    Every method is atomic and checks its preconditions in the same unit of work. Check order in
+    mutators: not found -> prompt archived -> lifecycle state -> revision conflict. Implementations
+    store and return immutable objects. State belongs to the repository instance: there is no
+    module-level or process-global registry.
+
+    Errors: ``PromptNotFoundError``, ``PromptVersionNotFoundError``, ``PromptArchivedError``,
+    ``VersionImmutableError``, ``InvalidStateTransitionError``, ``VersionConflictError``,
+    ``DraftAlreadyExistsError``, ``PromptKeyConflictError``, ``PromptIdConflictError``.
+    """
+
+    async def add_prompt(self, prompt: Prompt, first_version: PromptVersion) -> None:
+        """Atomically store a new prompt and its first (draft) version. Keys and IDs are unique."""
+
+    async def get_snapshot(self, prompt_id: UUID) -> PromptSnapshot | None:
+        """Prompt plus all versions, read consistently."""
+
+    async def list_prompts(self, query: PromptQuery) -> Page[PromptSummary]:
+        """Deterministically ordered page of summaries computed from consistent snapshots."""
+
+    async def create_draft(
+        self,
+        prompt_id: UUID,
+        config: PromptConfig,
+        *,
+        version_id: UUID,
+        expected_prompt_revision: int,
+        now: datetime,
+    ) -> PromptVersion:
+        """Allocate the next version number and store a new draft (one draft at a time)."""
+
+    async def update_draft(
+        self,
+        prompt_id: UUID,
+        number: int,
+        config: PromptConfig,
+        *,
+        expected_revision: int,
+        now: datetime,
+    ) -> PromptVersion:
+        """Replace the configuration of a draft (compare-and-swap on the version revision)."""
+
+    async def publish_version(
+        self, prompt_id: UUID, number: int, *, expected_revision: int, now: datetime
+    ) -> PromptVersion:
+        """DRAFT -> PUBLISHED (compare-and-swap); also bumps the prompt revision."""
+
+    async def archive_version(
+        self, prompt_id: UUID, number: int, *, expected_revision: int, now: datetime
+    ) -> PromptVersion:
+        """DRAFT or PUBLISHED -> ARCHIVED (compare-and-swap); also bumps the prompt revision."""
+
+    async def archive_prompt(
+        self, prompt_id: UUID, *, expected_prompt_revision: int, now: datetime
+    ) -> PromptSnapshot:
+        """Archive the prompt and all its non-archived versions atomically."""
