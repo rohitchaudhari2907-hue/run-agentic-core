@@ -9,6 +9,16 @@
         "secret_env": "ORDERS_TEST_TOKEN",
         "prefix": "Bearer "
       }
+    },
+    {
+      "name": "mcp-test",
+      "kind": "mcp",
+      "url": "http://127.0.0.1:8802/mcp",
+      "auth": {
+        "header": "Authorization",
+        "secret_env": "MCP_TEST_TOKEN",
+        "prefix": "Bearer "
+      }
     }
   ]
 }

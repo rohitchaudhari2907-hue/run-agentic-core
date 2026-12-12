@@ -156,6 +156,7 @@ class InMemoryToolRepository:
         target: AgentLifecycleStatus,
         expected_revision: int,
         now: datetime,
+        contract_hash: str | None = None,
     ) -> ToolVersion:
         async with self._lock:
             tool = self._mutable_tool(tool_id)
@@ -163,16 +164,29 @@ class InMemoryToolRepository:
             updated = current.transition(target, now)  # InvalidStateTransitionError
             if current.revision != expected_revision:
                 raise VersionConflictError
+            if contract_hash is not None:
+                updated = replace(updated, contract_hash=contract_hash)
             await self._checkpoint()
             self._versions[tool_id][number] = updated
             self._tools[tool_id] = replace(tool, revision=tool.revision + 1, updated_at=now)
             return updated
 
     async def publish_version(
-        self, tool_id: UUID, number: int, *, expected_revision: int, now: datetime
+        self,
+        tool_id: UUID,
+        number: int,
+        *,
+        expected_revision: int,
+        now: datetime,
+        contract_hash: str | None = None,
     ) -> ToolVersion:
         return await self._transition(
-            tool_id, number, AgentLifecycleStatus.PUBLISHED, expected_revision, now
+            tool_id,
+            number,
+            AgentLifecycleStatus.PUBLISHED,
+            expected_revision,
+            now,
+            contract_hash,
         )
 
     async def archive_version(

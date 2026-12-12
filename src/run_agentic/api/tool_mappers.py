@@ -50,6 +50,7 @@ def to_version_response(version: ToolVersion) -> ToolVersionResponse:
         updated_at=version.updated_at,
         published_at=version.published_at,
         archived_at=version.archived_at,
+        contract_hash=version.contract_hash,
     )
 
 

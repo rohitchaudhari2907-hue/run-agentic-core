@@ -123,7 +123,7 @@ def get_tool_catalog(container: ContainerDep, settings: SettingsDep) -> ToolCata
     handlers = container.python_tools.keys() if container.python_tools is not None else ()
     return ToolCatalog(
         enabled_kinds=tuple(ToolKind(kind) for kind in enabled),
-        implemented_kinds=(ToolKind.PYTHON, ToolKind.REST),
+        implemented_kinds=(ToolKind.PYTHON, ToolKind.REST, ToolKind.MCP),
         connections=tuple(sorted(container.tool_connections)),
         python_handlers=handlers,
     )

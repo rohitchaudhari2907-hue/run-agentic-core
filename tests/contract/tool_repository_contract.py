@@ -243,6 +243,30 @@ class ToolRepositoryContract:
         assert snapshot is not None
         assert snapshot.tool.revision == tool.revision + 1
 
+    async def test_a_contract_hash_is_stored_at_publication_and_not_inherited(
+        self, repository: ToolRepository
+    ) -> None:
+        tool, v1 = await seed(repository)
+        assert v1.contract_hash is None
+        published = await repository.publish_version(
+            tool.tool_id, 1, expected_revision=v1.revision, now=LATER, contract_hash="a" * 64
+        )
+        assert published.contract_hash == "a" * 64
+        snapshot = await repository.get_snapshot(tool.tool_id)
+        assert snapshot is not None
+        draft = await repository.create_draft(
+            tool.tool_id,
+            published.config,
+            version_id=uuid4(),
+            expected_tool_revision=snapshot.tool.revision,
+            now=LATER,
+        )
+        assert draft.contract_hash is None
+        archived = await repository.archive_version(
+            tool.tool_id, 1, expected_revision=published.revision, now=LATER
+        )
+        assert archived.contract_hash == "a" * 64
+
     async def test_publish_with_stale_revision_conflicts_and_changes_nothing(
         self, repository: ToolRepository
     ) -> None:

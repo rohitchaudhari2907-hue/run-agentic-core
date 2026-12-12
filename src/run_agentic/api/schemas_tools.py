@@ -95,6 +95,10 @@ class ToolVersionResponse(BaseModel):
     updated_at: datetime
     published_at: datetime | None
     archived_at: datetime | None
+    contract_hash: str | None = Field(
+        default=None,
+        description="MCP only: SHA-256 of the contract the server advertised at publication.",
+    )
 
 
 class ToolResponse(BaseModel):

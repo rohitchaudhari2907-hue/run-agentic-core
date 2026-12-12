@@ -422,9 +422,17 @@ class ToolRepository(Protocol):
         """Replace the configuration of a draft (compare-and-swap on the version revision)."""
 
     async def publish_version(
-        self, tool_id: UUID, number: int, *, expected_revision: int, now: datetime
+        self,
+        tool_id: UUID,
+        number: int,
+        *,
+        expected_revision: int,
+        now: datetime,
+        contract_hash: str | None = None,
     ) -> ToolVersion:
-        """DRAFT -> PUBLISHED (compare-and-swap); also bumps the tool revision."""
+        """DRAFT -> PUBLISHED (compare-and-swap); also bumps the tool revision.
+
+        ``contract_hash`` is stored with the published version and never changes."""
 
     async def archive_version(
         self, tool_id: UUID, number: int, *, expected_revision: int, now: datetime
@@ -484,6 +492,18 @@ class ToolAnswerInvalid(ToolTransportSignal):
         self.size = size
 
 
+class ToolContractChanged(ToolTransportSignal):
+    """The server no longer advertises the pinned contract; the tool was not called."""
+
+
+class ToolContractUnavailable(Exception):
+    """A published contract could not be read. ``missing``: the server has no such tool."""
+
+    def __init__(self, *, missing: bool) -> None:
+        super().__init__()
+        self.missing = missing
+
+
 class PreparedToolCall(Protocol):
     async def send(
         self, *, timeout_seconds: float, max_result_bytes: int, may_send: Callable[[], bool]
@@ -498,5 +518,23 @@ class ToolExecutor(Protocol):
 
     def prepare(self, config: ToolConfig, arguments: JsonObject) -> PreparedToolCall:
         """Map arguments to a call without sending. Raises ``ToolInputInvalidError``."""
+
+    async def aclose(self) -> None: ...
+
+
+class McpToolExecutor(Protocol):
+    """Calls MCP tools and reads what a server advertises for them."""
+
+    def is_usable(self, binding: JsonObject) -> bool: ...
+
+    async def contract_hash(self, binding: JsonObject, *, timeout_seconds: float) -> str:
+        """Hash the advertised contract without calling the tool.
+
+        Raises ``ToolContractUnavailable``.
+        """
+
+    def prepare(
+        self, config: ToolConfig, arguments: JsonObject, *, contract_hash: str
+    ) -> PreparedToolCall: ...
 
     async def aclose(self) -> None: ...

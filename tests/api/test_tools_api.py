@@ -138,16 +138,17 @@ def test_invalid_configurations_are_refused_at_save(
     assert api.get(BASE).json()["total"] == 0
 
 
-def test_mcp_is_not_implemented_yet(api: TestClient) -> None:
-    response = api.post(BASE, json={"key": "remote", "kind": "mcp", "config": config_body()})
+@pytest.mark.parametrize("kind", ["rest", "mcp"])
+def test_a_remote_kind_refuses_a_python_binding(api: TestClient, kind: str) -> None:
+    response = api.post(BASE, json={"key": "remote", "kind": kind, "config": config_body()})
     assert (response.status_code, code(response)) == (422, "INVALID_TOOL_CONFIGURATION")
-    assert ("kind", "unsupported") in issues(response)
+    assert ("binding", "invalid") in issues(response)
 
 
 def test_kinds_reports_policy_and_registered_names_only(api: TestClient) -> None:
     assert api.get(f"{BASE}/kinds").json() == {
         "enabled_kinds": [],
-        "implemented_kinds": ["python", "rest"],
+        "implemented_kinds": ["python", "rest", "mcp"],
         "python_handlers": ["add-numbers"],
         "connections": [],
     }

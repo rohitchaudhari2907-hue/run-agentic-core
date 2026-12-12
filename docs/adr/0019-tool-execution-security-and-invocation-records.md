@@ -25,4 +25,4 @@ Tools reach outside the process (REST services, MCP servers) and may have side e
 - Adding a REST or MCP backend needs an operator file change and a restart.
 - Ambiguous calls surface as failures rather than being retried; M6 must add idempotency before retrying.
 - One extra short write per dispatched invocation.
-- The REST and MCP clients are unproven on real sockets under the Windows selector loop until Phases 6 and 7 run.
+- The REST and MCP clients are proven on loopback sockets under the Windows selector loop (Phases 6 and 7); TLS and remote hosts are not. Because the MCP SDK follows same-origin redirects, can resend a tool call and logs whole messages, the MCP adapter sends the call once below the SDK's convenience layer, enforces the network rules in an HTTP transport under it and silences its loggers. An SDK upgrade must rerun the Phase 7 socket tests.

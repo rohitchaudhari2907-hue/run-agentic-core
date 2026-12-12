@@ -52,6 +52,7 @@ MAX_TOOL_TIMEOUT_SECONDS: Final = 300.0
 REST_METHODS: Final = ("GET", "POST", "PUT", "PATCH", "DELETE")
 REST_QUERY_METHODS: Final = ("GET", "DELETE")
 _CONNECTION_NAME: Final = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
+_MCP_TOOL_NAME = re.compile(r"[A-Za-z0-9_.\-/]{1,128}")
 _PATH_PARAMETER: Final = re.compile(r"\{([A-Za-z_][A-Za-z0-9_-]{0,63})\}")
 _PATH_LITERAL: Final = re.compile(r"[A-Za-z0-9._~-]+")
 _SCALAR_TYPES: Final = ("string", "integer", "number", "boolean")
@@ -143,7 +144,20 @@ def binding_issues(
         return _python_binding_issues(binding)
     if kind is ToolKind.REST:
         return _rest_binding_issues(binding, input_schema or {})
-    return [ErrorIssue(("kind",), "This tool kind is not implemented yet.", "unsupported")]
+    return _mcp_binding_issues(binding)
+
+
+def _mcp_binding_issues(binding: Mapping[str, object]) -> list[ErrorIssue]:
+    """A named connection and the remote tool's name: never a URL or a command."""
+    if set(binding) != {"connection", "tool"}:
+        return [ErrorIssue(("binding",), "Expected exactly connection and tool.", "invalid")]
+    issues: list[ErrorIssue] = []
+    connection, tool = binding["connection"], binding["tool"]
+    if not isinstance(connection, str) or not _CONNECTION_NAME.fullmatch(connection):
+        issues.append(ErrorIssue(("binding", "connection"), "Invalid connection name.", "pattern"))
+    if not isinstance(tool, str) or not _MCP_TOOL_NAME.fullmatch(tool):
+        issues.append(ErrorIssue(("binding", "tool"), "Invalid remote tool name.", "pattern"))
+    return issues
 
 
 def _python_binding_issues(binding: Mapping[str, object]) -> list[ErrorIssue]:
@@ -298,6 +312,8 @@ class ToolVersion:
     revision: int = 1
     published_at: datetime | None = None
     archived_at: datetime | None = None
+    contract_hash: str | None = None
+    """What an MCP server advertised when this version was published (SHA-256)."""
 
     def __post_init__(self) -> None:
         require_utc(self.created_at, "created_at")

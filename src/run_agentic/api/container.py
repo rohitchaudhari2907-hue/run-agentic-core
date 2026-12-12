@@ -23,6 +23,7 @@ from run_agentic.application.ports import (
     AgentRepository,
     ExecutionHistoryRepository,
     LlmProviderClient,
+    McpToolExecutor,
     PromptRepository,
     ReadinessProbe,
     RuntimeProvider,
@@ -253,6 +254,7 @@ class Container:
     tool_connections: Mapping[str, ToolKind] = field(default_factory=dict)
     """Names and kinds of the operator's connections (never their addresses)."""
     tool_executor: ToolExecutor | None = None
+    mcp_executor: McpToolExecutor | None = None
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -271,6 +273,8 @@ class Container:
                 try:
                     if self.tool_executor is not None:
                         await self.tool_executor.aclose()  # REST tool HTTP client
+                    if self.mcp_executor is not None:
+                        await self.mcp_executor.aclose()
                     if self.llm_gateway is not None:
                         await self.llm_gateway.aclose()  # provider HTTP clients
                 finally:
@@ -280,10 +284,10 @@ class Container:
 
 def build_tool_connections(
     settings: Settings,
-) -> tuple[dict[str, ToolConnection], ToolExecutor | None]:
-    """The operator's connections file and, if it names a REST service, the client for it."""
+) -> tuple[dict[str, ToolConnection], ToolExecutor | None, McpToolExecutor | None]:
+    """The operator's connections file and a client for each kind of service it names."""
     if settings.tools_connections_file is None:
-        return {}, None
+        return {}, None, None
     try:
         connections = load_tool_connections(
             settings.tools_connections_file, production=settings.environment == "production"
@@ -291,14 +295,24 @@ def build_tool_connections(
     except ToolConnectionsError as error:  # names the setting; holds no file content
         msg = f"RUN_AGENTIC_TOOLS_CONNECTIONS_FILE: {error}"
         raise ToolConnectionsError(msg) from None
-    if not any(c.kind is ToolKind.REST for c in connections.values()):
-        return connections, None
-    try:  # imported only here: the base install has no HTTP client
-        from run_agentic.infrastructure.rest_tool_executor import HttpRestExecutor
-    except ImportError:
-        msg = "REST connections need the 'rest' extra: install run-agentic-core[rest]."
-        raise ToolConnectionsError(msg) from None
-    return connections, HttpRestExecutor(connections)
+    kinds = {c.kind for c in connections.values()}
+    rest: ToolExecutor | None = None
+    mcp: McpToolExecutor | None = None
+    if ToolKind.REST in kinds:
+        try:  # imported only here: the base install has no HTTP client
+            from run_agentic.infrastructure.rest_tool_executor import HttpRestExecutor
+        except ImportError:
+            msg = "REST connections need the 'rest' extra: install run-agentic-core[rest]."
+            raise ToolConnectionsError(msg) from None
+        rest = HttpRestExecutor(connections)
+    if ToolKind.MCP in kinds:
+        try:  # likewise the MCP SDK
+            from run_agentic.infrastructure.mcp_tool_executor import McpExecutor
+        except ImportError:
+            msg = "MCP connections need the 'mcp' extra: install run-agentic-core[mcp]."
+            raise ToolConnectionsError(msg) from None
+        mcp = McpExecutor(connections)
+    return connections, rest, mcp
 
 
 def tool_policy_from_settings(settings: Settings) -> ToolPolicy:
@@ -335,7 +349,7 @@ def build_container(
     )
     handler_registry = build_frozen_registry((python_handlers or {}).items())
     tool_functions = build_frozen_tool_registry(python_tools)
-    connections, rest_executor = build_tool_connections(settings)
+    connections, rest_executor, mcp_executor = build_tool_connections(settings)
     connection_kinds = {name: c.kind for name, c in connections.items()}
     factory = AgentFactory(
         [
@@ -376,6 +390,7 @@ def build_container(
         validation_executor=validation_executor,
         write_timeout_seconds=settings.execution_history_write_timeout_seconds,
         rest_executor=rest_executor,
+        mcp_executor=mcp_executor,
     )
     executor = ExecuteRegisteredAgentUseCase(
         repository,
@@ -416,7 +431,12 @@ def build_container(
         python_tools=tool_functions,
         tool_registry=(
             ToolRegistryService(
-                persistence.tools, validator, tool_functions, connections=connection_kinds
+                persistence.tools,
+                validator,
+                tool_functions,
+                connections=connection_kinds,
+                mcp=mcp_executor,
+                discovery_timeout_seconds=settings.tools_default_timeout_seconds,
             )
             if persistence.tools is not None
             else None
@@ -424,4 +444,5 @@ def build_container(
         tool_invokers=tool_invokers,
         tool_connections=connection_kinds,
         tool_executor=rest_executor,
+        mcp_executor=mcp_executor,
     )

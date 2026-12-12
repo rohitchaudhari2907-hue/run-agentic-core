@@ -80,7 +80,7 @@ Additive: eleven management operations. **No operation runs a tool**; only an ag
 | `GET/PUT /api/v1/tools/{id}/versions/{n}` | Read / replace a draft | 409 `VERSION_CONFLICT` or `VERSION_IMMUTABLE`. |
 | `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`. |
 
-`input_schema` must describe an object. `kind` accepts `python` and `rest` (`mcp`: 422 `unsupported`). A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.
+`input_schema` must describe an object. `kind` accepts `python`, `rest` and `mcp`. A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.
 
 ## REST tools (M5 Phase 6)
 
@@ -92,6 +92,17 @@ Needs the `rest` extra and `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE`, read once at st
 ```
 
 A REST `binding` is exactly `{"connection", "method", "path"}`: method `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; a relative path such as `/orders/{order_id}`. The input schema must set `additionalProperties: false`, and each `{name}` must be a required scalar property. Other properties go in the query (`GET`, `DELETE`) or a JSON body. Publication requires the connection to be configured (422 `binding.connection` / `not_configured`). Execution needs `rest` in `RUN_AGENTIC_TOOLS_ENABLED_KINDS`. The service must answer with JSON; redirects and retries are off. Further errors: 502 `TOOL_REJECTED` (the service refused the call), 503 `TOOL_CONNECTION_UNAVAILABLE`. The outcome rules are in specification 005 section 19.
+
+## MCP tools (M5 Phase 7)
+
+Needs the `mcp` extra and a connection of `"kind": "mcp"` with a `url` (Streamable HTTP; stdio is not supported):
+
+```json
+{"connections": [{"name": "mcp-test", "kind": "mcp", "url": "http://127.0.0.1:8802/mcp",
+  "auth": {"header": "Authorization", "secret_env": "MCP_TEST_TOKEN", "prefix": "Bearer "}}]}
+```
+
+An MCP `binding` is exactly `{"connection", "tool"}`. Publishing contacts the server, confirms the tool and stores `contract_hash` (advertised name, input schema and output schema), returned on the version. Publication errors: 422 `binding.connection` / `not_configured`, 422 `binding.tool` / `not_found`, 503 `TOOL_UNAVAILABLE`. At execution a changed contract is 409 `TOOL_SCHEMA_CHANGED` and nothing is called; publish a new version to accept the change. The result is `structuredContent`, or `{"text": [...]}` for text-only content. Execution needs `mcp` in `RUN_AGENTIC_TOOLS_ENABLED_KINDS`. Outcome rules: specification 005 section 20.
 
 ## Agents calling tools (M5 Phase 5)
 

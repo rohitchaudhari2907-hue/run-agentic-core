@@ -25,8 +25,10 @@ from typing import Final
 from run_agentic.application.limits import PayloadLimits
 from run_agentic.application.ports import (
     CompiledSchema,
+    McpToolExecutor,
     SchemaValidator,
     ToolAnswerInvalid,
+    ToolContractChanged,
     ToolExecutor,
     ToolInvocationRepository,
     ToolNotDelivered,
@@ -52,6 +54,7 @@ from run_agentic.domain.errors import (
     ToolOutputInvalidError,
     ToolRegistryUnavailableError,
     ToolRejectedError,
+    ToolSchemaChangedError,
     ToolTimeoutError,
     ToolUnavailableError,
 )
@@ -117,8 +120,10 @@ class ToolInvokerFactory:
         write_timeout_seconds: float = 2.0,
         clock: Callable[[], datetime] = utc_now,
         rest_executor: ToolExecutor | None = None,
+        mcp_executor: McpToolExecutor | None = None,
     ) -> None:
         self.rest_executor = rest_executor
+        self.mcp_executor = mcp_executor
         self.tools = tools
         self.invocations = invocations
         self.python_tools = python_tools
@@ -226,10 +231,14 @@ class ToolInvoker:
         if tool.kind not in policy.enabled_kinds:
             raise _Denied(record, ToolKindDisabledError())
         handler: PythonTool | None = None
-        executor = self._shared.rest_executor if tool.kind is ToolKind.REST else None
-        if tool.kind is ToolKind.REST:
-            if executor is None or not executor.is_usable(config.binding):
+        rest = self._shared.rest_executor if tool.kind is ToolKind.REST else None
+        mcp = self._shared.mcp_executor if tool.kind is ToolKind.MCP else None
+        if tool.kind in (ToolKind.REST, ToolKind.MCP):
+            remote = rest or mcp
+            if remote is None or not remote.is_usable(config.binding):
                 raise _Denied(record, ToolConnectionUnavailableError())
+            if mcp is not None and version.contract_hash is None:
+                raise _Denied(record, ToolUnavailableError())  # published without discovery
         else:
             if tool.kind is ToolKind.PYTHON:
                 handler = self._shared.python_tools.get(str(config.binding.get("handler")))
@@ -259,7 +268,7 @@ class ToolInvoker:
             details = [ErrorIssue(("arguments", *i.loc), i.msg, i.type) for i in issues]
             raise _Denied(record, ToolInputInvalidError(details=details))
         assert isinstance(frozen, Mapping)  # noqa: S101 - checked above
-        if executor is None:
+        if tool.kind is ToolKind.PYTHON:
             assert handler is not None  # noqa: S101 - one of the two exists
             function = handler
 
@@ -268,7 +277,12 @@ class ToolInvoker:
 
             return record, version, call_function
         try:
-            prepared = executor.prepare(config, frozen)
+            if mcp is not None:
+                assert version.contract_hash is not None  # noqa: S101 - checked above
+                prepared = mcp.prepare(config, frozen, contract_hash=version.contract_hash)
+            else:
+                assert rest is not None  # noqa: S101 - checked above
+                prepared = rest.prepare(config, frozen)
         except ToolInputInvalidError as error:
             raise _Denied(record, error) from None
 
@@ -387,6 +401,10 @@ class ToolInvoker:
                     )
                     await self._deny(unsent, failure)
                     raise failure from None
+                if isinstance(signal, ToolContractChanged):
+                    changed = ToolSchemaChangedError()
+                    await self._deny(unsent, changed)
+                    raise changed from None
                 if isinstance(signal, ToolAnswerInvalid):
                     raise _BadResult(signal.size) from None
                 await self._resolve_after_failure(

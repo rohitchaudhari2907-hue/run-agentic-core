@@ -13,13 +13,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from run_agentic.application.ports import SchemaValidator, ToolRepository
+from run_agentic.application.ports import (
+    McpToolExecutor,
+    SchemaValidator,
+    ToolContractUnavailable,
+    ToolRepository,
+)
 from run_agentic.application.python_tools import PythonToolRegistry
 from run_agentic.domain.errors import (
     ErrorIssue,
     InvalidAgentConfigurationError,
     InvalidToolConfigurationError,
     ToolNotFoundError,
+    ToolUnavailableError,
     ToolVersionNotFoundError,
 )
 from run_agentic.domain.lifecycle import AgentLifecycleStatus, Page, utc_now
@@ -61,8 +67,12 @@ class ToolRegistryService:
         clock: Clock = utc_now,
         id_factory: IdFactory = uuid4,
         connections: Mapping[str, ToolKind] | None = None,
+        mcp: McpToolExecutor | None = None,
+        discovery_timeout_seconds: float = 10.0,
     ) -> None:
         self._connections = dict(connections or {})
+        self._mcp = mcp
+        self._discovery_timeout = discovery_timeout_seconds
         self._repository = repository
         self._schema_validator = schema_validator
         self._python_tools = python_tools
@@ -77,13 +87,13 @@ class ToolRegistryService:
                 self._schema_validator.compile_schema(getattr(config, field_name))
             except InvalidAgentConfigurationError as exc:
                 issues.extend(ErrorIssue((field_name, *i.loc), i.msg, i.type) for i in exc.details)
-        if publishing and not issues and kind is ToolKind.REST:
+        if publishing and not issues and kind is not ToolKind.PYTHON:
             configured = self._connections.get(str(config.binding["connection"]))
-            if configured is not ToolKind.REST:
+            if configured is not kind:
                 issues.append(
                     ErrorIssue(
                         ("binding", "connection"),
-                        "No REST connection has this name.",
+                        f"No {kind.value.upper()} connection has this name.",
                         "not_configured",
                     )
                 )
@@ -181,18 +191,39 @@ class ToolRegistryService:
         logger.info("tool draft updated", extra={"tool_id": str(tool_id), "tool_version": number})
         return updated
 
+    async def _discover(self, config: ToolConfig) -> str:
+        """Read what the server advertises, once. No tool is called."""
+        if self._mcp is None:
+            raise ToolUnavailableError
+        try:
+            return await self._mcp.contract_hash(
+                config.binding, timeout_seconds=self._discovery_timeout
+            )
+        except ToolContractUnavailable as exc:
+            if not exc.missing:
+                raise ToolUnavailableError from None
+            issue = ErrorIssue(("binding", "tool"), "The server has no such tool.", "not_found")
+            raise InvalidToolConfigurationError(details=[issue]) from None
+
     async def publish(self, tool_id: UUID, number: int, *, expected_revision: int) -> ToolVersion:
         snapshot = await self._require_snapshot(tool_id)
         current = next((v for v in snapshot.versions if v.number == number), None)
         # Only a current draft is validated; the repository reports lifecycle and revision errors.
+        contract_hash: str | None = None
         if (
             current is not None
             and current.status is AgentLifecycleStatus.DRAFT
             and current.revision == expected_revision
         ):
             self._validate(snapshot.tool.kind, current.config, publishing=True)
+            if snapshot.tool.kind is ToolKind.MCP:
+                contract_hash = await self._discover(current.config)
         published = await self._repository.publish_version(
-            tool_id, number, expected_revision=expected_revision, now=self._clock()
+            tool_id,
+            number,
+            expected_revision=expected_revision,
+            now=self._clock(),
+            contract_hash=contract_hash,
         )
         logger.info(
             "tool version published", extra={"tool_id": str(tool_id), "tool_version": number}

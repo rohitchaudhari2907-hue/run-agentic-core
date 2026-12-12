@@ -30,7 +30,7 @@ Copy-Item .env.example .env
 
 `uv sync --frozen` installs exactly what is pinned in `uv.lock` into `.venv`. Use `uv lock` after editing dependencies in `pyproject.toml`, and commit both files. Replace `uv` with `py -3.12 -m uv` if `uv` is not on your PATH.
 
-Optional features are extras, not part of the base install: `rest` (the HTTP client for REST tools), and one per LLM provider (below). The development group already includes the HTTP client, so a clean deployment install is where it matters: `uv sync --frozen --no-dev --extra rest`. `uv sync` removes extras you do not name, so name every one you need in the same command.
+Optional features are extras, not part of the base install: `rest` (the HTTP client for REST tools), `mcp` (MCP tools), and one per LLM provider (below). The development group already includes the HTTP client, so a clean deployment install is where it matters: `uv sync --frozen --no-dev --extra rest`. `uv sync` removes extras you do not name, so name every one you need in the same command.
 
 ## Run
 
@@ -165,9 +165,9 @@ verified against mocked transports only (`docs/specifications/004-llm-gateway.md
 
 `/api/v1/prompts` registers, versions, publishes and previews prompt templates (`{{variable}}` placeholders, strict single-pass rendering, a size cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`). Prompts are stored **in memory** and lost on restart; with the PostgreSQL backend the prompt endpoints answer 503 until M5 Phase 8 adds revision `0003`. `llm` agents can pin an exact published prompt version via `runtime_config.prompt` (Phase 2), and its `user_template` is rendered from execution input into the user message (Phase 3; live provider behaviour unverified). Contract: [docs/api/README.md](docs/api/README.md); design: [specification 005](docs/specifications/005-prompt-and-tool-management.md).
 
-### Tools (M5, Phases 4-6)
+### Tools (M5, Phases 4-7)
 
-`/api/v1/tools` registers, versions and publishes tools. Python function tools are supplied by the host with `create_app(python_tools={...})`; REST tools call services the operator names in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (install the `rest` extra, for example `uv sync --extra rest`). MCP tools do not exist yet. A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names the kind, and storage is in memory. To try it in Swagger (`http://127.0.0.1:8000/docs`) with demo tools, handlers and a local orders test service:
+`/api/v1/tools` registers, versions and publishes tools. Python function tools are supplied by the host with `create_app(python_tools={...})`; REST tools call services the operator names in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (extra `rest`). MCP tools call Streamable HTTP servers named in the same file (extra `mcp`; no stdio). A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names the kind, and storage is in memory. To try it in Swagger (`http://127.0.0.1:8000/docs`) with demo tools, handlers, a local orders service and a local MCP server (needs `uv sync --extra mcp`, or `--all-extras`):
 
 ```powershell
 .venv\Scripts\python.exe scripts\demo\m5_tool_host.py --port 8000

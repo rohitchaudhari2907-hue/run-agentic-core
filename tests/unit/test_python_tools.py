@@ -51,6 +51,7 @@ def test_create_app_freezes_the_supplied_tools() -> None:
 def test_a_python_binding_names_a_key_and_nothing_else() -> None:
     config = make_tool_config()
     assert not binding_issues(ToolKind.PYTHON, config.binding)
-    assert [(i.loc, i.type) for i in binding_issues(ToolKind.MCP, config.binding)] == [
-        (("kind",), "unsupported")
-    ]
+    for kind in (ToolKind.REST, ToolKind.MCP):  # a handler key names nothing remote
+        assert [(i.loc, i.type) for i in binding_issues(kind, config.binding)] == [
+            (("binding",), "invalid")
+        ]

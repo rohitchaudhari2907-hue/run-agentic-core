@@ -1,24 +1,26 @@
-"""Local host for trying agent tool calls (M5 Phases 4 to 6).
+"""Local host for trying agent tool calls (M5 Phases 4 to 7).
 
-It registers the trusted Python tool ``add-numbers`` and two agent handlers: ``sum-with-tool``
-calls that tool with ``{"a", "b"}``; ``lookup-order`` calls the REST tool ``order-lookup`` (which
-you register through the API) with ``{"order_id"}``. It also starts a small orders **test
-service** on 127.0.0.1:8801, reached through the ``orders-test`` connection of
-``m5_connections.json``. ``python -m run_agentic serve`` does none of this. Python and REST tools
-are enabled **in this host only**; the server default stays off.
+It registers the trusted Python tool ``add-numbers`` and three agent handlers: ``sum-with-tool``
+calls that tool with ``{"a", "b"}``; ``lookup-order`` calls the REST tool ``order-lookup`` with
+``{"order_id"}``; ``echo-via-mcp`` calls the MCP tool ``mcp-echo`` with ``{"message"}``. You
+register the REST and MCP tools through the API. It also starts an orders **test service** on
+127.0.0.1:8801 and an **MCP test server** on 127.0.0.1:8802, reached through the connections of
+``m5_connections.json``. ``python -m run_agentic serve`` does none of this. The three tool kinds
+are enabled **in this host only**; the server default stays off. It needs the ``mcp`` extra.
 
     .venv\\Scripts\\python.exe scripts\\demo\\m5_tool_host.py --port 8000
 
 Storage is in memory and ``.env`` is not read, so everything is lost when the host stops. The
-service's bearer token is ``ORDERS_TEST_TOKEN``; if it is not set, a random one is made for this
-run and never shown. Two demo-only routes exist outside ``/api/v1``:
+bearer tokens are ``ORDERS_TEST_TOKEN`` and ``MCP_TEST_TOKEN``; one that is not set is made at
+random for this run and never shown. Three demo-only routes exist outside ``/api/v1``:
 
-    GET  /demo/counters       add-numbers calls, and requests the orders service received
+    GET  /demo/counters       calls of add-numbers, and requests each test server received
+    POST /demo/mcp-contract   {"changed": true} makes the MCP server advertise a new schema
     POST /demo/tool-policy    {"python_enabled": false} switches Python tools off without a
                               restart (a real server reads RUN_AGENTIC_TOOLS_ENABLED_KINDS)
 
-Orders: ``1001`` and ``1002`` exist, ``slow`` is received and never answered in time, and any
-other id is a 404.
+Orders: ``1001`` and ``1002`` exist and any other id is a 404. The order ``slow`` and the message
+``slow`` are received and not answered in time.
 """
 
 import argparse
@@ -37,6 +39,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
+from m5_mcp_server import McpDemoServer  # noqa: E402 - beside this script
 from pydantic import BaseModel  # noqa: E402
 
 from run_agentic.application.python_handlers import HandlerRequest, HandlerResult  # noqa: E402
@@ -99,6 +102,10 @@ class ToolPolicyRequest(BaseModel):
     python_enabled: bool
 
 
+class McpContractRequest(BaseModel):
+    changed: bool
+
+
 async def sum_with_tool(request: HandlerRequest) -> HandlerResult:
     assert request.tools is not None  # noqa: S101 - provided to every registered-agent execution
     result = await request.tools.invoke(
@@ -114,7 +121,13 @@ async def lookup_order(request: HandlerRequest) -> HandlerResult:
     return HandlerResult({"order": thaw_json(result.data)})  # untrusted, schema-checked data
 
 
-def build(settings: Settings, orders: OrdersService) -> FastAPI:
+async def echo_via_mcp(request: HandlerRequest) -> HandlerResult:
+    assert request.tools is not None  # noqa: S101 - provided to every registered-agent execution
+    result = await request.tools.invoke("mcp-echo", {"message": request.input["message"]})
+    return HandlerResult({"echo": thaw_json(result.data)})  # untrusted, schema-checked data
+
+
+def build(settings: Settings, orders: OrdersService, mcp: McpDemoServer) -> FastAPI:
     calls = {"add_numbers_calls": 0}
 
     async def add_numbers(arguments: JsonObject) -> object:
@@ -123,12 +136,20 @@ def build(settings: Settings, orders: OrdersService) -> FastAPI:
 
     app = create_app(
         settings,
-        python_handlers={"sum-with-tool": sum_with_tool, "lookup-order": lookup_order},
+        python_handlers={
+            "sum-with-tool": sum_with_tool,
+            "lookup-order": lookup_order,
+            "echo-via-mcp": echo_via_mcp,
+        },
         python_tools={"add-numbers": add_numbers},
     )
 
-    async def counters() -> dict[str, int]:
-        return calls | {"orders_requests": orders.received}
+    async def counters() -> dict[str, object]:
+        return calls | {"orders_requests": orders.received, "mcp_requests": dict(mcp.counts)}
+
+    async def mcp_contract(request: McpContractRequest) -> dict[str, bool]:
+        mcp.changed = request.changed
+        return {"changed": request.changed}
 
     async def tool_policy(request: ToolPolicyRequest) -> dict[str, bool]:
         factory = app.state.container.tool_invokers
@@ -139,6 +160,7 @@ def build(settings: Settings, orders: OrdersService) -> FastAPI:
         return {"python_enabled": request.python_enabled}
 
     app.add_api_route("/demo/counters", counters, methods=["GET"], tags=["Demo only"])
+    app.add_api_route("/demo/mcp-contract", mcp_contract, methods=["POST"], tags=["Demo only"])
     app.add_api_route("/demo/tool-policy", tool_policy, methods=["POST"], tags=["Demo only"])
     return app
 
@@ -150,15 +172,16 @@ def main() -> int:
     settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
         repository_backend="memory",
-        tools_enabled_kinds="python,rest",
+        tools_enabled_kinds="python,rest,mcp",
         tools_connections_file=CONNECTIONS_FILE,
     )
     token = os.environ.setdefault("ORDERS_TEST_TOKEN", secrets.token_urlsafe(16))
     orders = OrdersService(token)
+    mcp = McpDemoServer(os.environ.setdefault("MCP_TEST_TOKEN", secrets.token_urlsafe(16)))
     threading.Thread(target=orders.serve_forever, daemon=True).start()
     try:
         uvicorn.run(  # the same selector loop as the launcher (psycopg async needs it on Windows)
-            build(settings, orders),
+            build(settings, orders, mcp),
             host="127.0.0.1",
             port=args.port,
             log_level="warning",
@@ -168,6 +191,7 @@ def main() -> int:
         orders.release.set()
         orders.shutdown()
         orders.server_close()
+        mcp.close()
     return 0
 
 

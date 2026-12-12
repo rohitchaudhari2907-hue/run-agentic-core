@@ -448,6 +448,11 @@ class ToolConnectionUnavailableError(RunAgenticError):
     default_message = "The tool's connection is not available on this server."
 
 
+class ToolSchemaChangedError(RunAgenticError):
+    code = "TOOL_SCHEMA_CHANGED"
+    default_message = "The tool's advertised contract changed since it was published."
+
+
 class ToolRejectedError(RunAgenticError):
     code = "TOOL_REJECTED"
     default_message = "The tool's service refused the call."

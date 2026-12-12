@@ -408,5 +408,5 @@ def test_the_client_is_closed_at_shutdown(server: OrdersServer, tmp_path: Path) 
 def test_names_but_no_addresses_are_listed(world: World, server: OrdersServer) -> None:
     body = world.api.get(f"{TOOLS}/kinds").json()
     assert body["connections"] == ["orders-test"]
-    assert body["implemented_kinds"] == ["python", "rest"]
+    assert body["implemented_kinds"] == ["python", "rest", "mcp"]
     assert server.url not in str(body)
