@@ -38,7 +38,6 @@ What the Messages API / SDK cannot express (tested in ``test_anthropic_sdk_fidel
   enforced only by RUN's own validation, which stays authoritative.
 """
 
-import json
 import logging
 from collections.abc import Mapping
 from typing import Any, Final
@@ -222,7 +221,7 @@ class AnthropicMessagesProvider:
             "messages": [
                 {
                     "role": "user",
-                    "content": json.dumps(thaw_json(request.input), ensure_ascii=False),
+                    "content": request.user_message(),
                 }
             ],
             "timeout": request.timeout_seconds,

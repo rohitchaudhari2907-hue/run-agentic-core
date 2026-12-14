@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.ports import AgentRepository, SchemaValidator
+from run_agentic.application.tool_pins import ToolPinService
 from run_agentic.domain.agent_registry import (
     Agent,
     AgentConfig,
@@ -37,6 +38,7 @@ from run_agentic.domain.errors import (
     RunAgenticError,
     UnsupportedRoleError,
 )
+from run_agentic.domain.tools import ToolRef
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,7 @@ class AgentConfigInput:
     output_schema: Mapping[str, object]
     runtime_config: Mapping[str, object]
     timeout_seconds: float | None = None
+    tools: tuple[ToolRef, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +84,9 @@ class AgentRegistryService:
         supported_roles: frozenset[AgentRole] = frozenset({AgentRole.STANDALONE}),
         clock: Clock = utc_now,
         id_factory: IdFactory = uuid4,
+        tool_pins: ToolPinService | None = None,
     ) -> None:
+        self._tool_pins = tool_pins or ToolPinService(None)
         self._repository = repository
         self._factory = factory
         self._schema_validator = schema_validator
@@ -101,6 +106,10 @@ class AgentRegistryService:
             self._factory.validate_runtime_config(runtime_type, config.runtime_config)
         except RunAgenticError as exc:
             raise _with_prefix(exc, "runtime_config") from None
+        if config.tools and not self._factory.supports_tools(runtime_type):
+            raise InvalidAgentConfigurationError(
+                details=[ErrorIssue(("tools",), "This runtime cannot call tools.", "unsupported")]
+            )
         for field_name in ("input_schema", "output_schema"):
             try:
                 self._schema_validator.compile_schema(getattr(config, field_name))
@@ -126,6 +135,7 @@ class AgentRegistryService:
             output_schema=raw.output_schema,  # type: ignore[arg-type]
             runtime_config=raw.runtime_config,  # type: ignore[arg-type]
             execution=ExecutionConfig(timeout_seconds=raw.timeout_seconds),
+            tools=raw.tools,
         )
         self._validate_config(runtime_type, config)
         return config
@@ -234,8 +244,15 @@ class AgentRegistryService:
             self._validate_config(snapshot.agent.runtime_type, current.config)
             try:
                 self._factory.validate_for_publish(snapshot.agent.runtime_type, current.config)
+                await self._factory.avalidate_for_publish(
+                    snapshot.agent.runtime_type, current.config
+                )
             except RunAgenticError as exc:
                 raise _with_prefix(exc, "runtime_config") from None
+            if current.config.tools:
+                issues = await self._tool_pins.new_pin_issues(current.config.tools)
+                if issues:
+                    raise InvalidAgentConfigurationError(details=issues)
         published = await self._repository.publish_version(
             agent_id, number, expected_revision=expected_revision, now=self._clock()
         )

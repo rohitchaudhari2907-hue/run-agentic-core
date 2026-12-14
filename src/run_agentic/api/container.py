@@ -6,7 +6,7 @@ the first request, and nothing in the HTTP API can modify them.
 """
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 
 from run_agentic.application.agent_factory import AgentFactory
@@ -23,26 +23,49 @@ from run_agentic.application.ports import (
     AgentRepository,
     ExecutionHistoryRepository,
     LlmProviderClient,
+    McpToolExecutor,
+    PromptRepository,
     ReadinessProbe,
     RuntimeProvider,
+    ToolExecutor,
+    ToolInvocationRepository,
+    ToolRepository,
 )
+from run_agentic.application.prompt_pins import PromptPinService
+from run_agentic.application.prompt_registry import PromptRegistryService
 from run_agentic.application.python_handlers import (
     PythonAgentHandler,
     PythonHandlerRegistry,
     build_frozen_registry,
 )
+from run_agentic.application.python_tools import (
+    PythonTool,
+    PythonToolRegistry,
+    build_frozen_tool_registry,
+)
 from run_agentic.application.readiness import ReadinessService
 from run_agentic.application.schema_cache import CompiledSchemaCache
+from run_agentic.application.tool_invoker import ToolInvokerFactory, ToolPolicy
+from run_agentic.application.tool_pins import ToolPinService
+from run_agentic.application.tool_registry import ToolRegistryService
 from run_agentic.application.validation_executor import ValidationExecutor
 from run_agentic.core.config import ProviderCredentials, Settings
+from run_agentic.domain.tool_connections import ToolConnection
+from run_agentic.domain.tools import ToolKind
 from run_agentic.infrastructure.in_memory_agent_repository import InMemoryAgentRepository
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
+from run_agentic.infrastructure.in_memory_prompt_repository import InMemoryPromptRepository
+from run_agentic.infrastructure.in_memory_tool_repository import InMemoryToolRepository
 from run_agentic.infrastructure.json_schema_validator import JsonSchemaValidatorAdapter
 from run_agentic.infrastructure.llm.price_table import PriceTableError, load_price_table
 from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
 from run_agentic.infrastructure.runtimes.llm import LlmRuntimeProvider
 from run_agentic.infrastructure.runtimes.mock_json import MockJsonRuntimeProvider
 from run_agentic.infrastructure.runtimes.python_handler import PythonHandlerRuntimeProvider
+from run_agentic.infrastructure.tool_connections_file import (
+    ToolConnectionsError,
+    load_tool_connections,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +83,13 @@ class PersistenceBundle:
     """Awaited once by the lifespan before serving (raises ``StartupFailedError``)."""
     aclose: Callable[[], Awaitable[None]] | None = None
     """Releases connections (PostgreSQL); safe to call more than once."""
+    prompts: PromptRepository | None = None
+    """M5 prompt storage. ``None`` (a host's own bundle) means there is none: the prompt
+    endpoints then answer 503 instead of silently using memory."""
+    tools: ToolRepository | None = None
+    """M5 tool storage, with the same rule as ``prompts``."""
+    tool_invocations: ToolInvocationRepository | None = None
+    """M5 record-before-dispatch log. Without it no tool can be invoked."""
 
 
 def build_memory_persistence(settings: Settings) -> PersistenceBundle:
@@ -68,11 +98,18 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         capacity=settings.memory_execution_history_limit,
         pressure_grace=timedelta(seconds=settings.execution_recovery_grace_seconds),
     )
-    return PersistenceBundle(repository, history, MemoryReadinessProbe(repository, history))
+    return PersistenceBundle(
+        repository,
+        history,
+        MemoryReadinessProbe(repository, history),
+        prompts=InMemoryPromptRepository(),
+        tools=InMemoryToolRepository(),
+        tool_invocations=history,  # calls live with their execution
+    )
 
 
 def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
-    """Both repositories share one ``PostgresDatabase`` (one engine, pool and session factory).
+    """All repositories share one ``PostgresDatabase`` (one engine, pool and session factory).
     Nothing connects until the lifespan's startup check.
 
     The PostgreSQL modules are imported here, not at module level, so that memory mode never
@@ -85,9 +122,15 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
     from run_agentic.infrastructure.postgres.execution_history import (
         PostgresExecutionHistoryRepository,
     )
+    from run_agentic.infrastructure.postgres.prompt_repository import (
+        PostgresPromptRepository,
+    )
     from run_agentic.infrastructure.postgres.startup import (
         PostgresReadinessProbe,
         verify_database_startup,
+    )
+    from run_agentic.infrastructure.postgres.tool_repository import (
+        PostgresToolRepository,
     )
 
     database = PostgresDatabase(postgres_config_from_settings(settings))
@@ -98,12 +141,16 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
     async def verify() -> None:
         await verify_database_startup(database, timeout_seconds=startup_timeout)
 
+    history = PostgresExecutionHistoryRepository(database)
     return PersistenceBundle(
         repository=PostgresAgentRepository(database),
-        history=PostgresExecutionHistoryRepository(database),
+        history=history,
         readiness=PostgresReadinessProbe(database),
         verify_startup=verify,
         aclose=database.aclose,
+        prompts=PostgresPromptRepository(database),
+        tools=PostgresToolRepository(database),
+        tool_invocations=history,  # calls live with their execution, as in memory
     )
 
 
@@ -209,6 +256,15 @@ class Container:
     reconciler: ReconcileStaleExecutionsUseCase
     readiness: ReadinessService
     llm_gateway: LlmGateway | None = None
+    prompt_registry: PromptRegistryService | None = None
+    python_tools: PythonToolRegistry | None = None
+    tool_registry: ToolRegistryService | None = None
+    tool_invokers: ToolInvokerFactory | None = None
+    """Creates the per-execution invoker handed to Python agent handlers."""
+    tool_connections: Mapping[str, ToolKind] = field(default_factory=dict)
+    """Names and kinds of the operator's connections (never their addresses)."""
+    tool_executor: ToolExecutor | None = None
+    mcp_executor: McpToolExecutor | None = None
 
     def close(self) -> None:
         """Release background resources (called when the application stops)."""
@@ -225,11 +281,59 @@ class Container:
                 self.close()
             finally:
                 try:
+                    if self.tool_executor is not None:
+                        await self.tool_executor.aclose()  # REST tool HTTP client
+                    if self.mcp_executor is not None:
+                        await self.mcp_executor.aclose()
                     if self.llm_gateway is not None:
                         await self.llm_gateway.aclose()  # provider HTTP clients
                 finally:
                     if self.persistence.aclose is not None:
                         await self.persistence.aclose()
+
+
+def build_tool_connections(
+    settings: Settings,
+) -> tuple[dict[str, ToolConnection], ToolExecutor | None, McpToolExecutor | None]:
+    """The operator's connections file and a client for each kind of service it names."""
+    if settings.tools_connections_file is None:
+        return {}, None, None
+    try:
+        connections = load_tool_connections(
+            settings.tools_connections_file, production=settings.environment == "production"
+        )
+    except ToolConnectionsError as error:  # names the setting; holds no file content
+        msg = f"RUN_AGENTIC_TOOLS_CONNECTIONS_FILE: {error}"
+        raise ToolConnectionsError(msg) from None
+    kinds = {c.kind for c in connections.values()}
+    rest: ToolExecutor | None = None
+    mcp: McpToolExecutor | None = None
+    if ToolKind.REST in kinds:
+        try:  # imported only here: the base install has no HTTP client
+            from run_agentic.infrastructure.rest_tool_executor import HttpRestExecutor
+        except ImportError:
+            msg = "REST connections need the 'rest' extra: install run-agentic-core[rest]."
+            raise ToolConnectionsError(msg) from None
+        rest = HttpRestExecutor(connections)
+    if ToolKind.MCP in kinds:
+        try:  # likewise the MCP SDK
+            from run_agentic.infrastructure.mcp_tool_executor import McpExecutor
+        except ImportError:
+            msg = "MCP connections need the 'mcp' extra: install run-agentic-core[mcp]."
+            raise ToolConnectionsError(msg) from None
+        mcp = McpExecutor(connections)
+    return connections, rest, mcp
+
+
+def tool_policy_from_settings(settings: Settings) -> ToolPolicy:
+    return ToolPolicy(
+        enabled_kinds=frozenset(ToolKind(kind) for kind in settings.enabled_tool_kinds),
+        max_argument_bytes=settings.tools_max_argument_bytes,
+        max_result_bytes=settings.tools_max_result_bytes,
+        default_timeout_seconds=settings.tools_default_timeout_seconds,
+        min_invocation_seconds=settings.tools_min_invocation_seconds,
+        max_invocations=settings.tools_max_invocations_per_execution,
+    )
 
 
 def build_container(
@@ -239,6 +343,7 @@ def build_container(
     *,
     persistence: PersistenceBundle | None = None,
     llm_gateway: LlmGateway | None = None,
+    python_tools: Mapping[str, PythonTool] | None = None,
 ) -> Container:
     persistence = persistence or build_persistence(settings)
     gateway = llm_gateway or build_llm_gateway(settings)
@@ -253,11 +358,19 @@ def build_container(
         )
     )
     handler_registry = build_frozen_registry((python_handlers or {}).items())
+    tool_functions = build_frozen_tool_registry(python_tools)
+    connections, rest_executor, mcp_executor = build_tool_connections(settings)
+    connection_kinds = {name: c.kind for name, c in connections.items()}
     factory = AgentFactory(
         [
             MockJsonRuntimeProvider(),
             PythonHandlerRuntimeProvider(handler_registry),
-            LlmRuntimeProvider(gateway),
+            LlmRuntimeProvider(
+                gateway,
+                PromptPinService(
+                    persistence.prompts, max_rendered_chars=settings.prompts_max_rendered_chars
+                ),
+            ),
             *runtime_providers,
         ]
     )
@@ -266,23 +379,40 @@ def build_container(
         factory,
         validator,
         max_timeout_seconds=settings.execution_timeout_seconds,
+        tool_pins=ToolPinService(persistence.tools),
     )
     validation_executor = ValidationExecutor(settings.max_concurrent_validations)
+    payload_limits = PayloadLimits(
+        max_bytes=settings.max_payload_bytes,
+        max_depth=settings.max_payload_depth,
+        max_nodes=settings.max_payload_nodes,
+        max_validation_work=settings.max_validation_work,
+    )
+    schema_cache = CompiledSchemaCache(settings.compiled_schema_cache_size)
+    tool_invokers = ToolInvokerFactory(
+        persistence.tools,
+        persistence.tool_invocations,
+        tool_functions,
+        validator,
+        policy=tool_policy_from_settings(settings),
+        payload_limits=payload_limits,
+        cache=schema_cache,
+        validation_executor=validation_executor,
+        write_timeout_seconds=settings.execution_history_write_timeout_seconds,
+        rest_executor=rest_executor,
+        mcp_executor=mcp_executor,
+    )
     executor = ExecuteRegisteredAgentUseCase(
         repository,
         factory,
         validator,
         default_timeout_seconds=settings.execution_timeout_seconds,
-        payload_limits=PayloadLimits(
-            max_bytes=settings.max_payload_bytes,
-            max_depth=settings.max_payload_depth,
-            max_nodes=settings.max_payload_nodes,
-            max_validation_work=settings.max_validation_work,
-        ),
-        cache=CompiledSchemaCache(settings.compiled_schema_cache_size),
+        payload_limits=payload_limits,
+        cache=schema_cache,
         validation_executor=validation_executor,
         history=persistence.history,
         history_write_timeout_seconds=settings.execution_history_write_timeout_seconds,
+        tool_invokers=tool_invokers,
     )
     return Container(
         repository=repository,
@@ -292,7 +422,7 @@ def build_container(
         handler_registry=handler_registry,
         validation_executor=validation_executor,
         persistence=persistence,
-        history=ExecutionHistoryService(persistence.history),
+        history=ExecutionHistoryService(persistence.history, persistence.tool_invocations),
         reconciler=ReconcileStaleExecutionsUseCase(
             persistence.history,
             default_grace_seconds=settings.execution_recovery_grace_seconds,
@@ -301,4 +431,28 @@ def build_container(
             persistence.readiness, timeout_seconds=settings.readiness_timeout_seconds
         ),
         llm_gateway=gateway,
+        prompt_registry=(
+            PromptRegistryService(
+                persistence.prompts, max_rendered_chars=settings.prompts_max_rendered_chars
+            )
+            if persistence.prompts is not None
+            else None
+        ),
+        python_tools=tool_functions,
+        tool_registry=(
+            ToolRegistryService(
+                persistence.tools,
+                validator,
+                tool_functions,
+                connections=connection_kinds,
+                mcp=mcp_executor,
+                discovery_timeout_seconds=settings.tools_default_timeout_seconds,
+            )
+            if persistence.tools is not None
+            else None
+        ),
+        tool_invokers=tool_invokers,
+        tool_connections=connection_kinds,
+        tool_executor=rest_executor,
+        mcp_executor=mcp_executor,
     )

@@ -33,6 +33,15 @@ anthropic = [
 bedrock = [
     "aiobotocore>=2.15,<4",
 ]
+# REST tools call operator-configured connections with `httpx2` (M5 Phase 6, ADR-0019).
+rest = [
+    "httpx2>=2.18,<3",
+]
+# MCP tools over Streamable HTTP only (M5 Phase 7, ADR-0019). Independent of the provider extras.
+mcp = [
+    "mcp>=2.3,<3",
+    "httpx2>=2.18,<3",
+]
 
 [dependency-groups]
 dev = [

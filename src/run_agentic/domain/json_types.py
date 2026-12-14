@@ -85,6 +85,21 @@ def freeze_json_object(value: object, limits: JsonLimits = DEFAULT_JSON_LIMITS) 
     return frozen
 
 
+def contains_nul(value: object) -> bool:
+    """True if a string, an object key or any nested string contains U+0000.
+
+    PostgreSQL text and jsonb cannot store it, so stored configurations refuse it in every
+    adapter.
+    """
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, Mapping):
+        return any(contains_nul(k) or contains_nul(v) for k, v in value.items())
+    if isinstance(value, tuple):
+        return any(contains_nul(v) for v in value)
+    return False
+
+
 def thaw_json(value: JsonValue) -> Any:
     """Convert a frozen value into plain ``dict``/``list`` structures (a fresh copy)."""
     if isinstance(value, Mapping):

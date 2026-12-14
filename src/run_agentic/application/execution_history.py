@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from run_agentic.application.ports import ExecutionHistoryRepository
+from run_agentic.application.ports import ExecutionHistoryRepository, ToolInvocationRepository
 from run_agentic.domain.agent_registry import Page
 from run_agentic.domain.errors import ExecutionNotFoundError
 from run_agentic.domain.executions import ExecutionQuery, ExecutionRecord
 from run_agentic.domain.llm import AttemptRecord
+from run_agentic.domain.tools import ToolInvocationRecord
 
 logger = logging.getLogger(__name__)
 
@@ -17,8 +18,19 @@ logger = logging.getLogger(__name__)
 class ExecutionHistoryService:
     """Read-only access to execution history."""
 
-    def __init__(self, history: ExecutionHistoryRepository) -> None:
+    def __init__(
+        self,
+        history: ExecutionHistoryRepository,
+        invocations: ToolInvocationRepository | None = None,
+    ) -> None:
         self._history = history
+        self._invocations = invocations
+
+    async def get_tool_calls(self, execution_id: UUID) -> tuple[ToolInvocationRecord, ...]:
+        """Ordered tool calls and refusals of one execution (metadata only)."""
+        if self._invocations is None:
+            return ()
+        return await self._invocations.list_calls(str(execution_id))
 
     async def list(self, query: ExecutionQuery) -> Page[ExecutionRecord]:
         return await self._history.list(query)

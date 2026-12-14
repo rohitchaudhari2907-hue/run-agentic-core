@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 from run_agentic.application.ports import (
     AgentRuntime,
+    AsyncPublishValidatingRuntimeProvider,
     PublishValidatingRuntimeProvider,
     RuntimeDescriptor,
     RuntimeProvider,
@@ -48,6 +49,10 @@ class AgentFactory:
             )
         return provider
 
+    def supports_tools(self, runtime_type: str) -> bool:
+        """Whether agents of this type can call tools (only trusted handlers can, until M6)."""
+        return getattr(self._provider(runtime_type), "supports_tools", False) is True
+
     def validate_runtime_config(self, runtime_type: str, runtime_config: JsonObject) -> None:
         """Raise a standardized error if the type is unsupported or its config is invalid."""
         self._provider(runtime_type).validate_config(runtime_config)
@@ -57,6 +62,12 @@ class AgentFactory:
         provider = self._provider(runtime_type)
         if isinstance(provider, PublishValidatingRuntimeProvider):
             provider.validate_for_publish(config)
+
+    async def avalidate_for_publish(self, runtime_type: str, config: AgentConfig) -> None:
+        """Run the provider's optional publish-time checks that need I/O, if it has any."""
+        provider = self._provider(runtime_type)
+        if isinstance(provider, AsyncPublishValidatingRuntimeProvider):
+            await provider.avalidate_for_publish(config)
 
     def create_runtime(self, agent: Agent, version: AgentVersion) -> AgentRuntime:
         """Create a stateless runtime bound to the given immutable version snapshot."""

@@ -72,7 +72,12 @@ def http(
 
 
 class LiveServer:
-    def __init__(self, env: dict[str, str], workdir: Path, name: str) -> None:
+    def __init__(
+        self, env: dict[str, str], workdir: Path, name: str, program: list[str] | None = None
+    ) -> None:
+        """``program`` (arguments after the interpreter; ``{port}`` is replaced) runs another host
+        instead of the launcher."""
+        self._program = program
         self.port = free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.log_path = workdir / f"{name}.log"
@@ -83,17 +88,17 @@ class LiveServer:
 
     def start(self) -> "LiveServer":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0  # type: ignore[attr-defined]
+        program = self._program or [
+            "-m",
+            "run_agentic",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "{port}",
+        ]
         self.process = subprocess.Popen(  # noqa: S603 - fixed argument list
-            [
-                sys.executable,
-                "-m",
-                "run_agentic",
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(self.port),
-            ],
+            [sys.executable, *(a.replace("{port}", str(self.port)) for a in program)],
             env=self._env,
             cwd=self._workdir,
             stdout=self._log,

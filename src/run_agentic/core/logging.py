@@ -15,6 +15,8 @@ from run_agentic.core.context import get_correlation_id
 from run_agentic.core.redaction import Redactor
 
 _HANDLER_NAME = "run_agentic"
+# The HTTP transport's DEBUG trace prints every response header (cookies, account identifiers).
+_HELD_AT_WARNING = ("httpcore2",)
 _STANDARD_ATTRS = frozenset(
     {*logging.LogRecord("", 0, "", 0, "", (), None).__dict__, "message", "asctime", "taskName"}
 )
@@ -99,6 +101,8 @@ def configure_logging(settings: Settings, extra_secrets: Iterable[str] = ()) -> 
     handler.setFormatter(RedactingFormatter(formatter, redactor) if redactor else formatter)
     root.addHandler(handler)
     root.setLevel(settings.log_level)
+    for name in _HELD_AT_WARNING:  # not relaxed by the application's own level
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     # Route uvicorn's own logs through our handler; the access log is emitted by our middleware.
     for name in ("uvicorn", "uvicorn.error"):

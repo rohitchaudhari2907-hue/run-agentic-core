@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 from run_agentic.domain.json_types import JsonObject, freeze_json_object
 from run_agentic.domain.llm import AttemptLog
+from run_agentic.domain.tools import ToolCaller
 
 
 class ExecutionStatus(StrEnum):
@@ -96,6 +97,8 @@ class ExecutionContext:
     metadata: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     attempts: AttemptLog | None = field(default=None, compare=False)
     """M4: collector for model attempts, owned by the execution use case (``None`` elsewhere)."""
+    tools: ToolCaller | None = field(default=None, compare=False)
+    """M5: the tools this execution may call, owned and closed by the execution use case."""
 
     @classmethod
     def create(

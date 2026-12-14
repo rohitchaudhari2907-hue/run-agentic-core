@@ -20,6 +20,7 @@ from run_agentic.domain.errors import (
     RegistryFrozenError,
 )
 from run_agentic.domain.json_types import JsonObject, freeze_json_object
+from run_agentic.domain.tools import ToolCaller
 
 HANDLER_KEY_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 
@@ -33,6 +34,9 @@ class HandlerRequest:
     agent_id: UUID
     agent_key: str
     version: int
+    tools: ToolCaller | None = None
+    """Calls the tools this agent version pins, during this execution only. Results are
+    untrusted data."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -342,3 +342,232 @@ class AgentExecutionAttemptRow(Base):
             name="error_code_matches_outcome",
         ),
     )
+
+
+# --- M5 (revision 0003): prompt and tool registries, tool invocations --------------------------
+
+_KEY_CHECK: Final = "key ~ '^[a-z][a-z0-9-]{1,62}$'"
+_LIFECYCLE_CHECK: Final = (
+    "(status = 'draft' AND published_at IS NULL AND archived_at IS NULL) OR "
+    "(status = 'published' AND published_at IS NOT NULL AND archived_at IS NULL) OR "
+    "(status = 'archived' AND archived_at IS NOT NULL)"
+)
+
+
+class _RegistryColumns:
+    """Columns shared by ``prompts`` and ``tools`` (the identity rows)."""
+
+    key: Mapped[str] = mapped_column(String(63, collation="C"))
+    revision: Mapped[int] = mapped_column(Integer)
+    last_version_number: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(_UTC)
+    updated_at: Mapped[datetime] = mapped_column(_UTC)
+    archived_at: Mapped[datetime | None] = mapped_column(_UTC)
+
+
+class _VersionColumns:
+    """Columns shared by ``prompt_versions`` and ``tool_versions``."""
+
+    version_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    display_name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(String(1000))
+    display_name_folded: Mapped[str] = mapped_column(Text)
+    description_folded: Mapped[str] = mapped_column(Text)
+    config_schema_version: Mapped[int] = mapped_column(SmallInteger)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(_UTC)
+    updated_at: Mapped[datetime] = mapped_column(_UTC)
+    published_at: Mapped[datetime | None] = mapped_column(_UTC)
+    archived_at: Mapped[datetime | None] = mapped_column(_UTC)
+
+
+def _registry_constraints(table: str, id_column: str) -> tuple[Any, ...]:
+    return (
+        UniqueConstraint("key"),
+        CheckConstraint(_KEY_CHECK, name="key_format"),
+        CheckConstraint("revision >= 1", name="revision_positive"),
+        CheckConstraint("last_version_number >= 0", name="last_version_number_non_negative"),
+        Index(f"ix_{table}_created_at_{id_column}", "created_at", id_column),
+        Index(f"ix_{table}_updated_at_{id_column}", "updated_at", id_column),
+    )
+
+
+def _version_constraints(
+    table: str, parent: str, parent_column: str, config_keys: str
+) -> tuple[Any, ...]:
+    return (
+        UniqueConstraint(parent_column, "number"),
+        UniqueConstraint("version_id", parent_column, "number"),
+        CheckConstraint("number >= 1", name="number_positive"),
+        CheckConstraint("status IN ('draft', 'published', 'archived')", name="status"),
+        CheckConstraint("revision >= 1", name="revision_positive"),
+        CheckConstraint("config_schema_version >= 1", name="config_schema_version_positive"),
+        CheckConstraint(
+            f"jsonb_typeof(config) = 'object' AND config ?& ARRAY[{config_keys}]",
+            name="config_shape",
+        ),
+        CheckConstraint(_LIFECYCLE_CHECK, name="lifecycle_timestamps"),
+        Index(
+            f"uq_{table}_one_draft_per_{parent}",
+            parent_column,
+            unique=True,
+            postgresql_where=text("status = 'draft'"),
+        ),
+    )
+
+
+class PromptRow(_RegistryColumns, Base):
+    __tablename__ = "prompts"
+
+    prompt_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+
+    __table_args__ = _registry_constraints("prompts", "prompt_id")
+
+
+class PromptVersionRow(_VersionColumns, Base):
+    __tablename__ = "prompt_versions"
+
+    prompt_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey(f"{SCHEMA}.prompts.prompt_id", ondelete="RESTRICT", onupdate="RESTRICT")
+    )
+
+    __table_args__ = _version_constraints(
+        "prompt_versions", "prompt", "prompt_id", "'system', 'variables'"
+    )
+
+
+class ToolRow(_RegistryColumns, Base):
+    __tablename__ = "tools"
+
+    tool_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+
+    __table_args__ = (
+        *_registry_constraints("tools", "tool_id"),
+        CheckConstraint("kind IN ('python', 'rest', 'mcp')", name="kind"),
+    )
+
+
+class ToolVersionRow(_VersionColumns, Base):
+    __tablename__ = "tool_versions"
+
+    tool_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey(f"{SCHEMA}.tools.tool_id", ondelete="RESTRICT", onupdate="RESTRICT")
+    )
+    contract_hash: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (
+        *_version_constraints(
+            "tool_versions",
+            "tool",
+            "tool_id",
+            "'input_schema', 'output_schema', 'side_effect', 'requires_approval', 'binding'",
+        ),
+        # Target of the exact-version foreign key from tool_invocations.
+        UniqueConstraint("version_id", "number"),
+        CheckConstraint(
+            "contract_hash IS NULL OR contract_hash ~ '^[0-9a-f]{64}$'",
+            name="contract_hash_format",
+        ),
+        CheckConstraint(
+            "status <> 'draft' OR contract_hash IS NULL", name="contract_hash_not_on_draft"
+        ),
+    )
+
+
+INVOCATION_OUTCOMES: Final = "succeeded, output_invalid, rejected, outcome_unknown, not_dispatched"
+
+
+class ToolInvocationRow(Base):
+    """One tool call or refusal of an execution (revision 0003, ADR-0019). Metadata only: there
+    is no column that could hold an argument, a result, a URL, a header or a message.
+
+    A call is inserted ``in_flight`` *before* dispatch and resolved exactly once (trigger). A
+    refusal before dispatch is inserted already resolved, ``not_dispatched``; its version columns
+    are NULL as far as the pinned version was not yet known."""
+
+    __tablename__ = "tool_invocations"
+
+    execution_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey(
+            f"{SCHEMA}.agent_executions.execution_id", ondelete="RESTRICT", onupdate="RESTRICT"
+        ),
+        primary_key=True,
+    )
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    tool_key: Mapped[str] = mapped_column(String(63, collation="C"))
+    tool_version: Mapped[int | None] = mapped_column(Integer)
+    tool_version_id: Mapped[UUID | None] = mapped_column(Uuid)
+    kind: Mapped[str | None] = mapped_column(String(16))
+    side_effect: Mapped[str | None] = mapped_column(String(8))
+    state: Mapped[str] = mapped_column(String(10))
+    outcome: Mapped[str | None] = mapped_column(String(20))
+    dispatched: Mapped[bool] = mapped_column(Boolean)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    announced_at: Mapped[datetime] = mapped_column(_UTC)
+    resolved_at: Mapped[datetime | None] = mapped_column(_UTC)
+    duration_ms: Mapped[float | None] = mapped_column(Float)
+    argument_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    result_bytes: Mapped[int | None] = mapped_column(BigInteger)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tool_version_id", "tool_version"],
+            [f"{SCHEMA}.tool_versions.version_id", f"{SCHEMA}.tool_versions.number"],
+            name="fk_tool_invocations_exact_version",
+            ondelete="RESTRICT",
+            onupdate="RESTRICT",
+        ),
+        CheckConstraint("sequence >= 1", name="sequence_positive"),
+        CheckConstraint(_KEY_CHECK.replace("key", "tool_key"), name="tool_key_format"),
+        CheckConstraint("tool_version IS NULL OR tool_version >= 1", name="tool_version_positive"),
+        CheckConstraint("kind IS NULL OR kind IN ('python', 'rest', 'mcp')", name="kind"),
+        CheckConstraint(
+            "side_effect IS NULL OR side_effect IN ('none', 'read', 'write')", name="side_effect"
+        ),
+        # The stored version, its kind and side effect are known together or not at all.
+        CheckConstraint(
+            "(tool_version_id IS NULL) = (kind IS NULL) "
+            "AND (tool_version_id IS NULL) = (side_effect IS NULL) "
+            "AND (tool_version_id IS NULL OR tool_version IS NOT NULL)",
+            name="version_together",
+        ),
+        # Anything sent (or possibly sent) names the exact version it was sent to.
+        CheckConstraint(
+            "NOT dispatched OR tool_version_id IS NOT NULL", name="dispatch_names_version"
+        ),
+        CheckConstraint("state IN ('in_flight', 'resolved')", name="state"),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('" + INVOCATION_OUTCOMES.replace(", ", "', '") + "')",
+            name="outcome",
+        ),
+        CheckConstraint(
+            "(state = 'in_flight') = (outcome IS NULL) "
+            "AND (state = 'in_flight') = (resolved_at IS NULL)",
+            name="state_matches_outcome",
+        ),
+        CheckConstraint(
+            "dispatched = (outcome IS DISTINCT FROM 'not_dispatched')", name="dispatch_state"
+        ),
+        CheckConstraint(
+            "state <> 'in_flight' OR (error_code IS NULL AND duration_ms IS NULL "
+            "AND result_bytes IS NULL)",
+            name="in_flight_shape",
+        ),
+        CheckConstraint(
+            "(outcome IS NULL OR outcome = 'succeeded') = (error_code IS NULL)",
+            name="error_code_matches_outcome",
+        ),
+        CheckConstraint(
+            "error_code IS NULL OR error_code ~ '^[A-Z][A-Z0-9_]{0,63}$'", name="error_code_format"
+        ),
+        CheckConstraint(
+            "coalesce(duration_ms, 0) >= 0 AND coalesce(argument_bytes, 0) >= 0 "
+            "AND coalesce(result_bytes, 0) >= 0",
+            name="non_negative",
+        ),
+    )

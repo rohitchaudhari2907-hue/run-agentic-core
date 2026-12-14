@@ -10,7 +10,7 @@ Run every command from the repository root. `run_agentic_db` is the development 
 | Migrations (`alembic`) | `.env.migrations` or `RUN_AGENTIC_MIGRATION_*` | `run_agentic_migrator` (then `SET ROLE` owner) | `RUN_AGENTIC_MIGRATION_DATABASE_NAME` |
 | Tests and the demo | `.env.test` or `RUN_AGENTIC_TEST_DB_*` | `run_agentic_test_app` / `_migrator` | `run_agentic_test` only |
 
-The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0002`, but it cannot know whether you meant the development or the test database.
+The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0003`, but it cannot know whether you meant the development or the test database.
 
 ## Start, check, reconcile
 
@@ -36,6 +36,16 @@ Rollback: restore the backup into a new database, then start the old build. `ale
 
 A process that died with a model call outstanding leaves an `in_flight` attempt on a `running` execution; `reconcile-executions` (also run at startup) resolves it as `outcome_unknown` and the execution as `interrupted`. Nothing is replayed.
 
+## Upgrading to revision 0003 (M5)
+
+Revision `0003` only adds tables: `prompts`, `prompt_versions`, `tools`, `tool_versions` and `tool_invocations`, with `SELECT, INSERT, UPDATE` for the runtime role. Existing rows are untouched and not backfilled. This build refuses to start on `0002` (`DATABASE_SCHEMA_INCOMPATIBLE`) and v0.4.0 refuses `0003`, so deploy in this order: stop the application, back up as the owner role, `uv run alembic upgrade head` with the migration role, start the new build, check `GET /api/v1/health/ready`.
+
+Rollback: restore the backup into a new database, then start the old build. `alembic downgrade 0002` drops every prompt, tool and tool-call record (agents keep their pins, which then resolve to nothing) and is refused anywhere except a disposable `_test` database. `run_agentic_db` has **not** been migrated by this milestone work.
+
+A process that died during a tool call leaves an `in_flight` row on a `running` execution; `reconcile-executions` (also run at startup) records it as `outcome_unknown` and the execution as `interrupted`. The tool is not called again. Whether the remote system acted must be checked there.
+
+**Privilege checks after upgrading.** `scripts/db/bootstrap.sql` re-verifies the table privileges of `agents`, `agent_versions`, `agent_executions` and `alembic_version` only. The grants on `agent_execution_attempts` (`0002`) and on the `0003` tables come from the migrations and are tested on the test database, not re-checked by the script (specification 005 section 22.4).
+
 ## Enabling an LLM provider (M4)
 
 1. **Install only what you enable.** `uv sync --extra openai` / `--extra anthropic` / `--extra bedrock` (combine as needed). The base install imports no vendor SDK; enabling a provider whose extra is missing fails at startup with a clear message naming the extra.
@@ -51,7 +61,7 @@ Troubleshooting: `LLM_ROUTE_NOT_ALLOWED` (409) means the provider or model left 
 ## The M4 demonstration (test database or memory)
 
 ```powershell
-.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0002
+.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0003
 .venv\Scripts\python.exe scripts\demo\m4_demo.py --backend memory     # no database; skips the restart step
 ```
 

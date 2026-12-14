@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from run_agentic.domain.agent_registry import (
-    CONFIG_SCHEMA_VERSION,
+    TOOLS_CONFIG_SCHEMA_VERSION,
     Agent,
     AgentConfig,
     AgentLifecycleStatus,
@@ -22,6 +22,7 @@ from run_agentic.domain.agent_registry import (
 )
 from run_agentic.domain.errors import InvalidAgentConfigurationError, PersistenceError
 from run_agentic.domain.json_types import thaw_json
+from run_agentic.domain.tools import ToolRef
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -47,7 +48,9 @@ def agent_values(agent: Agent) -> dict[str, Any]:
 
 
 def config_document(config: AgentConfig) -> dict[str, Any]:
-    return {
+    # ``tools`` is written only when present, so other documents are unchanged since v0.4.0.
+    tools = [{"key": pin.key, "version": pin.version} for pin in config.tools]
+    return ({"tools": tools} if tools else {}) | {
         "input_schema": thaw_json(config.input_schema),
         "output_schema": thaw_json(config.output_schema),
         "runtime_config": thaw_json(config.runtime_config),
@@ -104,7 +107,7 @@ def _as_uuid(value: UUID | str) -> UUID:
 
 
 def config_from(row: Mapping[str, Any]) -> AgentConfig:
-    if row["config_schema_version"] > CONFIG_SCHEMA_VERSION:
+    if row["config_schema_version"] > TOOLS_CONFIG_SCHEMA_VERSION:
         # Written by a newer release; never guess how to read it.
         raise PersistenceError
     document = row["config"]
@@ -118,6 +121,7 @@ def config_from(row: Mapping[str, Any]) -> AgentConfig:
             runtime_config=document["runtime_config"],
             execution=ExecutionConfig(timeout_seconds=execution.get("timeout_seconds")),
             config_schema_version=row["config_schema_version"],
+            tools=tuple(ToolRef(t["key"], t["version"]) for t in document.get("tools", ())),
         )
     except (InvalidAgentConfigurationError, KeyError, TypeError, AttributeError):
         raise PersistenceError from None

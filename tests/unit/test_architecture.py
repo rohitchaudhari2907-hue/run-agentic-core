@@ -31,6 +31,10 @@ FILE_THIRD_PARTY: dict[str, set[str]] = {
     "infrastructure/llm/openai_responses.py": {"openai"},
     "infrastructure/llm/anthropic_messages.py": {"anthropic"},
     "infrastructure/llm/bedrock_converse.py": {"aiobotocore", "botocore"},
+    # M5 Phase 6 (ADR-0019): the only module that opens a connection for a tool (`rest` extra).
+    "infrastructure/rest_tool_executor.py": {"httpx2"},
+    # M5 Phase 7: the only module that imports the MCP SDK (`mcp` extra).
+    "infrastructure/mcp_tool_executor.py": {"mcp", "mcp_types", "httpx2"},
 }
 # Directory-scoped exceptions (ADR-0012): only the PostgreSQL adapter package may import the ORM.
 # psycopg is never imported directly (SQLAlchemy loads the driver from the URL) and Alembic lives
@@ -85,6 +89,9 @@ def test_third_party_exceptions_are_scoped_to_existing_infrastructure_files() ->
             "anthropic",
             "aiobotocore",
             "botocore",
+            "httpx2",
+            "mcp",
+            "mcp_types",
         }
 
 

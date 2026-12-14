@@ -29,6 +29,16 @@ Model attempts (M4, revision 0002) and the crash boundary
 * ``reconcile_stale`` closes a crashed execution's ``in_flight`` attempts as ``outcome_unknown``
   (``dispatched`` stays true: the call may have been sent, and "not dispatched" is never inferred
   from a missing response) and computes the totals from the durable attempts only.
+
+Tool calls (M5, revision 0003) and the same boundary
+----------------------------------------------------
+* ``record_call_started`` commits an ``in_flight`` row in its own short transaction, after locking
+  the execution row ``FOR SHARE``; no transaction is open while the tool runs. A refusal before
+  dispatch is written once, already ``not_dispatched``.
+* ``record_call_resolved`` is a compare-and-swap on ``state = 'in_flight'``, so a late completion
+  cannot replace an outcome that finalisation or reconciliation already recorded.
+* ``record_finished`` and ``reconcile_stale`` close unresolved calls as ``outcome_unknown`` in the
+  same transaction that ends the execution. Nothing is ever replayed.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -41,7 +51,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from run_agentic.domain.agent_registry import Page
 from run_agentic.domain.agents import TokenUsage
-from run_agentic.domain.errors import ExecutionIdConflictError, RunAgenticError
+from run_agentic.domain.errors import (
+    ExecutionIdConflictError,
+    RunAgenticError,
+    ToolInvocationConflictError,
+)
 from run_agentic.domain.executions import (
     ERROR_INTERRUPTED,
     ExecutionOutcome,
@@ -59,11 +73,21 @@ from run_agentic.domain.llm import (
     close_unresolved,
     summarize_attempts,
 )
+from run_agentic.domain.tools import InvocationOutcome, ToolInvocationRecord
 from run_agentic.infrastructure.postgres.database import PostgresDatabase
 from run_agentic.infrastructure.postgres.models import (
     AgentExecutionAttemptRow,
     AgentExecutionRow,
     AgentRow,
+)
+from run_agentic.infrastructure.postgres.tool_invocation_rows import (
+    IN_FLIGHT_CALL,
+    INVOCATION_ERRORS,
+    INVOCATIONS,
+    call_from,
+    call_values,
+    close_unresolved_calls,
+    resolution_values,
 )
 from run_agentic.infrastructure.postgres.writes import execute_write
 
@@ -94,6 +118,13 @@ _RUNNING: Final[str] = ExecutionRecordStatus.RUNNING.value
 
 def _utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
+
+
+def _as_uuid(value: str) -> UUID | None:
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
 
 
 def _record_from(row: Mapping[str, Any]) -> ExecutionRecord:
@@ -252,6 +283,9 @@ class PostgresExecutionHistoryRepository:
             if result.rowcount != 1:
                 return False  # missing or already finished: this caller writes nothing more
             await self._resolve_attempts(session, execution_id, outcome.attempts)
+            await execute_write(
+                session, close_unresolved_calls(execution_id, self._now()), INVOCATION_ERRORS
+            )
         return True
 
     @staticmethod
@@ -388,8 +422,113 @@ class PostgresExecutionHistoryRepository:
                     ),
                     _CONSTRAINT_ERRORS,
                 )
+                await execute_write(
+                    session, close_unresolved_calls(execution_id, self._now()), INVOCATION_ERRORS
+                )
                 reconciled += int(result.rowcount)
         return reconciled
+
+    # --- tool calls (ToolInvocationRepository) ---------------------------------------------
+
+    @staticmethod
+    async def _lock_running(session: Any, execution_id: UUID) -> bool:
+        """Lock the execution ``FOR SHARE``: a finaliser or reconciler waits for this commit, so
+        no call is added to an execution that has already ended."""
+        status = (
+            await session.execute(
+                select(EXECUTIONS.c.status)
+                .where(EXECUTIONS.c.execution_id == execution_id)
+                .with_for_update(read=True)
+            )
+        ).scalar_one_or_none()
+        return bool(status == _RUNNING)
+
+    async def record_call_started(self, record: ToolInvocationRecord) -> bool:
+        record.ensure_announcement()
+        execution_id = _as_uuid(record.execution_id)
+        if execution_id is None:
+            return False
+        async with self._db.write_tx() as session:
+            if not await self._lock_running(session, execution_id):
+                return False
+            await execute_write(
+                session,
+                insert(INVOCATIONS).values(**call_values(execution_id, record)),
+                INVOCATION_ERRORS,
+            )
+        return True
+
+    async def record_call_resolved(self, record: ToolInvocationRecord) -> None:
+        if record.in_flight:
+            msg = "A resolution has an outcome."
+            raise ValueError(msg)
+        execution_id = _as_uuid(record.execution_id)
+        if execution_id is None:
+            raise ToolInvocationConflictError
+        async with self._db.write_tx() as session:
+            if not await self._resolve_call(session, execution_id, record):
+                raise ToolInvocationConflictError
+
+    @staticmethod
+    async def _resolve_call(session: Any, execution_id: UUID, record: ToolInvocationRecord) -> bool:
+        result = await execute_write(
+            session,
+            update(INVOCATIONS)
+            .where(
+                INVOCATIONS.c.execution_id == execution_id,
+                INVOCATIONS.c.sequence == record.sequence,
+                INVOCATIONS.c.state == IN_FLIGHT_CALL,
+            )
+            .values(**resolution_values(record)),
+            INVOCATION_ERRORS,
+        )
+        return bool(result.rowcount == 1)
+
+    async def record_call_denied(self, record: ToolInvocationRecord) -> bool:
+        if record.outcome is not InvocationOutcome.NOT_DISPATCHED:
+            msg = "A denial is not_dispatched."
+            raise ValueError(msg)
+        execution_id = _as_uuid(record.execution_id)
+        if execution_id is None:
+            return False
+        async with self._db.write_tx() as session:
+            running = await self._lock_running(session, execution_id)
+            state = (
+                await session.execute(
+                    select(INVOCATIONS.c.state)
+                    .where(
+                        INVOCATIONS.c.execution_id == execution_id,
+                        INVOCATIONS.c.sequence == record.sequence,
+                    )
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if state is not None and state != IN_FLIGHT_CALL:
+                raise ToolInvocationConflictError
+            if not running:
+                return False
+            if state is None:
+                await execute_write(
+                    session,
+                    insert(INVOCATIONS).values(**call_values(execution_id, record)),
+                    INVOCATION_ERRORS,
+                )
+            elif not await self._resolve_call(session, execution_id, record):
+                raise ToolInvocationConflictError  # pragma: no cover - the row is locked
+        return True
+
+    async def list_calls(self, execution_id: str) -> tuple[ToolInvocationRecord, ...]:
+        key = _as_uuid(execution_id)
+        if key is None:
+            return ()
+        statement = (
+            select(INVOCATIONS)
+            .where(INVOCATIONS.c.execution_id == key)
+            .order_by(INVOCATIONS.c.sequence)
+        )
+        async with self._db.read_tx() as session:
+            rows = (await session.execute(statement)).mappings().all()
+        return tuple(call_from(dict(row)) for row in rows)
 
     # --- reads -----------------------------------------------------------------------------
 

@@ -8,8 +8,10 @@ from fastapi import APIRouter, Path, Query, Response, status
 from run_agentic.api.dependencies import RegisteredExecutorDep, RegistryServiceDep
 from run_agentic.api.mappers import (
     model_run_fields,
+    prompt_reference_info,
     to_agent_response,
     to_config_input,
+    to_tool_calls,
     to_version_response,
 )
 from run_agentic.api.schemas import ErrorResponse
@@ -300,5 +302,9 @@ async def execute_agent(
         output=thaw_json(report.output),
         duration_ms=round(report.duration_ms, 3),
         usage=usage_body,
+        prompt=prompt_reference_info(
+            report.agent.runtime_type, report.version.config.runtime_config
+        ),
+        tool_calls=to_tool_calls(report.tool_calls),
         **model_run_fields(run),
     )

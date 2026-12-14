@@ -14,6 +14,7 @@ Behaviour is chosen in one of two ways:
   model          behaviour
   ============== =================================================================
   ``echo``       ``{"echo": <input>}``, usage reported (any other name does this too)
+  ``echo-prompt`` instructions plus the rendered user message (no template: the input)
   ``no-usage``   like ``echo`` but usage is not reported (unknown)
   ``zero-usage`` like ``echo`` but the provider reports a measured 0 input and 0 output tokens
   ``refuse``     refusal
@@ -147,9 +148,21 @@ class FakeLlmProvider:
         await asyncio.sleep(0)  # a real await point, like a network call
         if name in _ERRORS:
             raise _ERRORS[name]()
-        prompt = request.instructions + json.dumps(_plain(request.input), sort_keys=True)
+        sent = (
+            request.user_text
+            if request.user_text is not None
+            else json.dumps(_plain(request.input), sort_keys=True)
+        )
+        prompt = request.instructions + sent
         if name == "invalid":
             text = "this is not JSON"
+        elif name == "echo-prompt":
+            answer: dict[str, object] = {"instructions": request.instructions}
+            if request.user_text is None:
+                answer["echo"] = _plain(request.input)
+            else:  # the input is not sent, so it is not echoed
+                answer["user_text"] = request.user_text
+            text = json.dumps(answer, sort_keys=True)
         else:
             text = json.dumps({"echo": _plain(request.input)}, sort_keys=True)
         finish = _FINISH.get(name, FinishReason.COMPLETE)

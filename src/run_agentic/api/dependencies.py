@@ -11,9 +11,16 @@ from run_agentic.application.execute_agent import ExecuteAgentUseCase
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.execution_history import ExecutionHistoryService
 from run_agentic.application.ports import AgentRuntime
+from run_agentic.application.prompt_registry import PromptRegistryService
 from run_agentic.application.readiness import ReadinessService
+from run_agentic.application.tool_registry import ToolCatalog, ToolRegistryService
 from run_agentic.core.config import Settings
 from run_agentic.domain.agents import AgentDefinition
+from run_agentic.domain.errors import (
+    PromptRegistryUnavailableError,
+    ToolRegistryUnavailableError,
+)
+from run_agentic.domain.tools import ToolKind
 from run_agentic.infrastructure.mock_runtime import MOCK_AGENT_DEFINITION, MockAgentRuntime
 
 
@@ -87,3 +94,40 @@ ExecutionHistoryServiceDep = Annotated[
     ExecutionHistoryService, Depends(get_execution_history_service)
 ]
 ReadinessServiceDep = Annotated[ReadinessService, Depends(get_readiness_service)]
+
+
+# --- M5 prompt registry -----------------------------------------------------------------------
+
+
+def get_prompt_registry(container: ContainerDep) -> PromptRegistryService:
+    if container.prompt_registry is None:
+        raise PromptRegistryUnavailableError
+    return container.prompt_registry
+
+
+PromptRegistryDep = Annotated[PromptRegistryService, Depends(get_prompt_registry)]
+
+
+# --- M5 tool registry -------------------------------------------------------------------------
+
+
+def get_tool_registry(container: ContainerDep) -> ToolRegistryService:
+    if container.tool_registry is None:
+        raise ToolRegistryUnavailableError
+    return container.tool_registry
+
+
+def get_tool_catalog(container: ContainerDep, settings: SettingsDep) -> ToolCatalog:
+    """Operator policy and registered names; available with every storage backend."""
+    enabled = sorted(settings.enabled_tool_kinds)
+    handlers = container.python_tools.keys() if container.python_tools is not None else ()
+    return ToolCatalog(
+        enabled_kinds=tuple(ToolKind(kind) for kind in enabled),
+        implemented_kinds=(ToolKind.PYTHON, ToolKind.REST, ToolKind.MCP),
+        connections=tuple(sorted(container.tool_connections)),
+        python_handlers=handlers,
+    )
+
+
+ToolRegistryDep = Annotated[ToolRegistryService, Depends(get_tool_registry)]
+ToolCatalogDep = Annotated[ToolCatalog, Depends(get_tool_catalog)]

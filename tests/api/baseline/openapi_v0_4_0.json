@@ -1,0 +1,2696 @@
+{
+ "components": {
+  "schemas": {
+   "AgentConfigRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "description": {
+      "default": "",
+      "maxLength": 1000,
+      "title": "Description",
+      "type": "string"
+     },
+     "display_name": {
+      "examples": [
+       "Echo agent"
+      ],
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Display Name",
+      "type": "string"
+     },
+     "execution": {
+      "$ref": "#/components/schemas/ExecutionConfigModel"
+     },
+     "input_schema": {
+      "additionalProperties": true,
+      "description": "JSON Schema (2020-12 subset, root type 'object'). No references or patterns.",
+      "title": "Input Schema",
+      "type": "object"
+     },
+     "output_schema": {
+      "additionalProperties": true,
+      "description": "JSON Schema for the agent output.",
+      "title": "Output Schema",
+      "type": "object"
+     },
+     "runtime_config": {
+      "additionalProperties": true,
+      "description": "Runtime-specific configuration; see GET /runtimes.",
+      "title": "Runtime Config",
+      "type": "object"
+     }
+    },
+    "required": [
+     "display_name",
+     "input_schema",
+     "output_schema"
+    ],
+    "title": "AgentConfigRequest",
+    "type": "object"
+   },
+   "AgentConfigResponse": {
+    "properties": {
+     "config_schema_version": {
+      "title": "Config Schema Version",
+      "type": "integer"
+     },
+     "description": {
+      "title": "Description",
+      "type": "string"
+     },
+     "display_name": {
+      "title": "Display Name",
+      "type": "string"
+     },
+     "execution": {
+      "$ref": "#/components/schemas/ExecutionConfigResponse"
+     },
+     "input_schema": {
+      "additionalProperties": true,
+      "title": "Input Schema",
+      "type": "object"
+     },
+     "output_schema": {
+      "additionalProperties": true,
+      "title": "Output Schema",
+      "type": "object"
+     },
+     "runtime_config": {
+      "additionalProperties": true,
+      "title": "Runtime Config",
+      "type": "object"
+     }
+    },
+    "required": [
+     "config_schema_version",
+     "display_name",
+     "description",
+     "input_schema",
+     "output_schema",
+     "runtime_config",
+     "execution"
+    ],
+    "title": "AgentConfigResponse",
+    "type": "object"
+   },
+   "AgentExecuteResponse": {
+    "properties": {
+     "agent_id": {
+      "format": "uuid",
+      "title": "Agent Id",
+      "type": "string"
+     },
+     "agent_key": {
+      "title": "Agent Key",
+      "type": "string"
+     },
+     "attempt_count": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM agents only.",
+      "title": "Attempt Count"
+     },
+     "correlation_id": {
+      "title": "Correlation Id",
+      "type": "string"
+     },
+     "cost": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CostInfo"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM agents only; `null` when usage or a price is unknown."
+     },
+     "duration_ms": {
+      "title": "Duration Ms",
+      "type": "number"
+     },
+     "execution_id": {
+      "title": "Execution Id",
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ModelInfo"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM agents only."
+     },
+     "output": {
+      "additionalProperties": true,
+      "title": "Output",
+      "type": "object"
+     },
+     "status": {
+      "$ref": "#/components/schemas/ExecutionStatus"
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "integer"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Token usage. `null` only for LLM agents whose provider did not report usage: unknown usage is never shown as zero.",
+      "title": "Usage"
+     },
+     "usage_status": {
+      "anyOf": [
+       {
+        "enum": [
+         "reported",
+         "partial",
+         "unknown",
+         "none"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM agents only: how complete `usage` is.",
+      "title": "Usage Status"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     },
+     "version_id": {
+      "format": "uuid",
+      "title": "Version Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "execution_id",
+     "correlation_id",
+     "agent_id",
+     "agent_key",
+     "version",
+     "version_id",
+     "status",
+     "output",
+     "duration_ms",
+     "usage"
+    ],
+    "title": "AgentExecuteResponse",
+    "type": "object"
+   },
+   "AgentLifecycleStatus": {
+    "description": "Lifecycle of a version. The agent's own status is derived (see :func:`derive_status`).",
+    "enum": [
+     "draft",
+     "published",
+     "archived"
+    ],
+    "title": "AgentLifecycleStatus",
+    "type": "string"
+   },
+   "AgentListResponse": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/AgentResponse"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "limit": {
+      "title": "Limit",
+      "type": "integer"
+     },
+     "offset": {
+      "title": "Offset",
+      "type": "integer"
+     },
+     "total": {
+      "title": "Total",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "items",
+     "total",
+     "limit",
+     "offset"
+    ],
+    "title": "AgentListResponse",
+    "type": "object"
+   },
+   "AgentResponse": {
+    "properties": {
+     "archived_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Archived At"
+     },
+     "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+     },
+     "default_version": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Version executed when none is requested.",
+      "title": "Default Version"
+     },
+     "description": {
+      "title": "Description",
+      "type": "string"
+     },
+     "display_name": {
+      "title": "Display Name",
+      "type": "string"
+     },
+     "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+     },
+     "key": {
+      "title": "Key",
+      "type": "string"
+     },
+     "latest_version": {
+      "title": "Latest Version",
+      "type": "integer"
+     },
+     "revision": {
+      "description": "Send as expected_agent_revision when creating drafts/archiving.",
+      "title": "Revision",
+      "type": "integer"
+     },
+     "role": {
+      "$ref": "#/components/schemas/AgentRole"
+     },
+     "runtime_type": {
+      "title": "Runtime Type",
+      "type": "string"
+     },
+     "status": {
+      "$ref": "#/components/schemas/AgentLifecycleStatus"
+     },
+     "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "key",
+     "runtime_type",
+     "role",
+     "status",
+     "display_name",
+     "description",
+     "default_version",
+     "latest_version",
+     "revision",
+     "created_at",
+     "updated_at",
+     "archived_at"
+    ],
+    "title": "AgentResponse",
+    "type": "object"
+   },
+   "AgentRole": {
+    "description": "Orchestration role. Only STANDALONE is supported until orchestration (M6).",
+    "enum": [
+     "standalone",
+     "supervisor",
+     "specialist"
+    ],
+    "title": "AgentRole",
+    "type": "string"
+   },
+   "ArchiveAgentRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_agent_revision": {
+      "minimum": 1.0,
+      "title": "Expected Agent Revision",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_agent_revision"
+    ],
+    "title": "ArchiveAgentRequest",
+    "type": "object"
+   },
+   "ArchiveAgentResponse": {
+    "properties": {
+     "agent": {
+      "$ref": "#/components/schemas/AgentResponse"
+     },
+     "versions": {
+      "items": {
+       "$ref": "#/components/schemas/VersionResponse"
+      },
+      "title": "Versions",
+      "type": "array"
+     }
+    },
+    "required": [
+     "agent",
+     "versions"
+    ],
+    "title": "ArchiveAgentResponse",
+    "type": "object"
+   },
+   "AttemptOutcome": {
+    "description": "Classified result of one attempt (see the error matrix in specification 004).",
+    "enum": [
+     "succeeded",
+     "refused",
+     "content_filtered",
+     "incomplete",
+     "invalid_output",
+     "auth_failed",
+     "rate_limited",
+     "quota_exhausted",
+     "unavailable",
+     "rejected",
+     "input_too_large",
+     "outcome_unknown",
+     "timed_out",
+     "cancelled",
+     "not_dispatched",
+     "in_flight"
+    ],
+    "title": "AttemptOutcome",
+    "type": "string"
+   },
+   "AttemptResponse": {
+    "description": "One model call of an LLM execution. Never contains a prompt, an input, an output, a refusal\ntext or a provider error message.",
+    "properties": {
+     "dispatched": {
+      "description": "`false` only when the request certainly never left the server (for example a pre-flight refusal). `true` means sent or possibly sent: it is never inferred to be `false` from a missing response.",
+      "title": "Dispatched",
+      "type": "boolean"
+     },
+     "duration_ms": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "`null` while in flight or after a crash.",
+      "title": "Duration Ms"
+     },
+     "error_code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error Code"
+     },
+     "estimated_cost": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CostInfo"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "An estimate from the server's price table; `null` when usage or price is unknown."
+     },
+     "model": {
+      "description": "Model requested by the published configuration.",
+      "title": "Model",
+      "type": "string"
+     },
+     "number": {
+      "title": "Number",
+      "type": "integer"
+     },
+     "outcome": {
+      "$ref": "#/components/schemas/AttemptOutcome",
+      "description": "`in_flight` while running; `outcome_unknown` if it was never resolved."
+     },
+     "provider": {
+      "title": "Provider",
+      "type": "string"
+     },
+     "provider_request_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Provider Request Id"
+     },
+     "response_model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Model the provider reported, when it did.",
+      "title": "Response Model"
+     },
+     "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/UsageModel"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Token counts as the provider reported them; `null` = not reported (not zero)."
+     }
+    },
+    "required": [
+     "number",
+     "provider",
+     "model",
+     "response_model",
+     "dispatched",
+     "outcome",
+     "started_at",
+     "duration_ms",
+     "usage",
+     "estimated_cost",
+     "error_code",
+     "provider_request_id"
+    ],
+    "title": "AttemptResponse",
+    "type": "object"
+   },
+   "CostInfo": {
+    "properties": {
+     "estimated_usd": {
+      "description": "Estimate from the server's price table, not an invoice.",
+      "title": "Estimated Usd",
+      "type": "string"
+     },
+     "price_table": {
+      "title": "Price Table",
+      "type": "string"
+     }
+    },
+    "required": [
+     "estimated_usd",
+     "price_table"
+    ],
+    "title": "CostInfo",
+    "type": "object"
+   },
+   "CreateDraftRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "base_version": {
+      "anyOf": [
+       {
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Defaults to the latest version.",
+      "title": "Base Version"
+     },
+     "expected_agent_revision": {
+      "description": "Agent revision last seen by the client.",
+      "minimum": 1.0,
+      "title": "Expected Agent Revision",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_agent_revision"
+    ],
+    "title": "CreateDraftRequest",
+    "type": "object"
+   },
+   "ErrorBody": {
+    "properties": {
+     "code": {
+      "examples": [
+       "VALIDATION_ERROR"
+      ],
+      "title": "Code",
+      "type": "string"
+     },
+     "correlation_id": {
+      "title": "Correlation Id",
+      "type": "string"
+     },
+     "details": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ErrorDetail"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Details"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "message",
+     "correlation_id"
+    ],
+    "title": "ErrorBody",
+    "type": "object"
+   },
+   "ErrorDetail": {
+    "description": "One validation problem. Never contains the submitted value.",
+    "properties": {
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "title": "Loc",
+      "type": "array"
+     },
+     "msg": {
+      "title": "Msg",
+      "type": "string"
+     },
+     "type": {
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ErrorDetail",
+    "type": "object"
+   },
+   "ErrorResponse": {
+    "description": "Standard error envelope returned for every non-2xx response.",
+    "properties": {
+     "error": {
+      "$ref": "#/components/schemas/ErrorBody"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "title": "ErrorResponse",
+    "type": "object"
+   },
+   "ExecuteAgentRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "input": {
+      "additionalProperties": true,
+      "description": "Structured input; validated against input_schema.",
+      "title": "Input",
+      "type": "object"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Explicit published version; defaults to the highest published.",
+      "title": "Version"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "title": "ExecuteAgentRequest",
+    "type": "object"
+   },
+   "ExecutionConfigModel": {
+    "additionalProperties": false,
+    "properties": {
+     "timeout_seconds": {
+      "anyOf": [
+       {
+        "exclusiveMinimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Per-execution timeout; must not exceed the server's execution timeout.",
+      "title": "Timeout Seconds"
+     }
+    },
+    "title": "ExecutionConfigModel",
+    "type": "object"
+   },
+   "ExecutionConfigResponse": {
+    "properties": {
+     "timeout_seconds": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Timeout Seconds"
+     }
+    },
+    "required": [
+     "timeout_seconds"
+    ],
+    "title": "ExecutionConfigResponse",
+    "type": "object"
+   },
+   "ExecutionListResponse": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/ExecutionResponse"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "limit": {
+      "title": "Limit",
+      "type": "integer"
+     },
+     "offset": {
+      "title": "Offset",
+      "type": "integer"
+     },
+     "total": {
+      "title": "Total",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "items",
+     "total",
+     "limit",
+     "offset"
+    ],
+    "title": "ExecutionListResponse",
+    "type": "object"
+   },
+   "ExecutionRecordStatus": {
+    "enum": [
+     "running",
+     "completed",
+     "failed",
+     "timed_out",
+     "cancelled",
+     "interrupted"
+    ],
+    "title": "ExecutionRecordStatus",
+    "type": "string"
+   },
+   "ExecutionResponse": {
+    "properties": {
+     "agent_id": {
+      "format": "uuid",
+      "title": "Agent Id",
+      "type": "string"
+     },
+     "agent_key": {
+      "title": "Agent Key",
+      "type": "string"
+     },
+     "attempt_count": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Attempt Count"
+     },
+     "attempts": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/AttemptResponse"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Ordered attempts. Present only on `GET /executions/{id}` and only for LLM executions; absent in list responses.",
+      "title": "Attempts"
+     },
+     "completed_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completed At"
+     },
+     "correlation_id": {
+      "title": "Correlation Id",
+      "type": "string"
+     },
+     "cost": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CostInfo"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM executions only; `null` when usage or a price is unknown."
+     },
+     "duration_ms": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Duration Ms"
+     },
+     "error_code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error Code"
+     },
+     "execution_id": {
+      "format": "uuid",
+      "title": "Execution Id",
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ModelInfo"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM executions only: the model that produced the result or was tried last."
+     },
+     "runtime_type": {
+      "title": "Runtime Type",
+      "type": "string"
+     },
+     "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+     },
+     "status": {
+      "$ref": "#/components/schemas/ExecutionRecordStatus",
+      "description": "`interrupted` means the outcome is unknown (the process stopped or the terminal write failed); the agent is never re-run automatically."
+     },
+     "usage": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/UsageModel"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Token counts. For LLM executions: the sum of what the provider reported across attempts (a lower bound when `usage_status` is `partial`), also on failed runs; `null` = unknown, never zero."
+     },
+     "usage_status": {
+      "anyOf": [
+       {
+        "enum": [
+         "reported",
+         "partial",
+         "unknown",
+         "none"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "LLM executions only; `null` for mock and Python agents.",
+      "title": "Usage Status"
+     },
+     "version": {
+      "description": "Agent version number that ran.",
+      "title": "Version",
+      "type": "integer"
+     },
+     "version_id": {
+      "format": "uuid",
+      "title": "Version Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "execution_id",
+     "correlation_id",
+     "agent_id",
+     "agent_key",
+     "version",
+     "version_id",
+     "runtime_type",
+     "status",
+     "started_at",
+     "completed_at",
+     "duration_ms",
+     "usage",
+     "error_code"
+    ],
+    "title": "ExecutionResponse",
+    "type": "object"
+   },
+   "ExecutionStatus": {
+    "description": "Outcome of an agent execution. Failures are raised as domain errors, not statuses.",
+    "enum": [
+     "completed"
+    ],
+    "title": "ExecutionStatus",
+    "type": "string"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "title": "Detail",
+      "type": "array"
+     }
+    },
+    "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "HealthResponse": {
+    "description": "Liveness probe response.",
+    "properties": {
+     "environment": {
+      "examples": [
+       "local"
+      ],
+      "title": "Environment",
+      "type": "string"
+     },
+     "service": {
+      "examples": [
+       "run-agentic-core"
+      ],
+      "title": "Service",
+      "type": "string"
+     },
+     "status": {
+      "const": "ok",
+      "default": "ok",
+      "title": "Status",
+      "type": "string"
+     },
+     "version": {
+      "examples": [
+       "0.1.0"
+      ],
+      "title": "Version",
+      "type": "string"
+     }
+    },
+    "required": [
+     "service",
+     "version",
+     "environment"
+    ],
+    "title": "HealthResponse",
+    "type": "object"
+   },
+   "MockExecuteRequest": {
+    "additionalProperties": false,
+    "description": "Input for the mock agent.",
+    "properties": {
+     "message": {
+      "description": "Text for the agent to process. Leading/trailing whitespace is stripped. The maximum length is configured with RUN_AGENTIC_MAX_INPUT_CHARS (default 4000).",
+      "examples": [
+       "Hello, agent!"
+      ],
+      "minLength": 1,
+      "title": "Message",
+      "type": "string"
+     }
+    },
+    "required": [
+     "message"
+    ],
+    "title": "MockExecuteRequest",
+    "type": "object"
+   },
+   "MockExecuteResponse": {
+    "description": "Structured result of a mock agent execution.",
+    "properties": {
+     "agent_id": {
+      "title": "Agent Id",
+      "type": "string"
+     },
+     "agent_version": {
+      "title": "Agent Version",
+      "type": "string"
+     },
+     "correlation_id": {
+      "description": "ID of the request; echoes X-Correlation-ID.",
+      "title": "Correlation Id",
+      "type": "string"
+     },
+     "duration_ms": {
+      "title": "Duration Ms",
+      "type": "number"
+     },
+     "execution_id": {
+      "description": "Unique ID of this execution.",
+      "title": "Execution Id",
+      "type": "string"
+     },
+     "output": {
+      "title": "Output",
+      "type": "string"
+     },
+     "status": {
+      "$ref": "#/components/schemas/ExecutionStatus"
+     },
+     "usage": {
+      "$ref": "#/components/schemas/UsageModel"
+     }
+    },
+    "required": [
+     "execution_id",
+     "correlation_id",
+     "agent_id",
+     "agent_version",
+     "status",
+     "output",
+     "duration_ms",
+     "usage"
+    ],
+    "title": "MockExecuteResponse",
+    "type": "object"
+   },
+   "ModelInfo": {
+    "description": "The model that produced the result (or, on failure, the last one attempted).",
+    "properties": {
+     "fallback_used": {
+      "title": "Fallback Used",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "Model requested by the published configuration.",
+      "title": "Name",
+      "type": "string"
+     },
+     "provider": {
+      "title": "Provider",
+      "type": "string"
+     },
+     "response_model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Model identifier reported by the provider, when it reports one.",
+      "title": "Response Model"
+     }
+    },
+    "required": [
+     "provider",
+     "name",
+     "response_model",
+     "fallback_used"
+    ],
+    "title": "ModelInfo",
+    "type": "object"
+   },
+   "ReadinessResponse": {
+    "properties": {
+     "checks": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Fixed-vocabulary status per dependency (`ok`, `not_applicable`).",
+      "title": "Checks",
+      "type": "object"
+     },
+     "status": {
+      "const": "ready",
+      "default": "ready",
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "checks"
+    ],
+    "title": "ReadinessResponse",
+    "type": "object"
+   },
+   "RegisterAgentRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "config": {
+      "$ref": "#/components/schemas/AgentConfigRequest"
+     },
+     "key": {
+      "description": "Unique, immutable, URL-safe agent key.",
+      "examples": [
+       "echo-agent"
+      ],
+      "pattern": "^[a-z][a-z0-9-]{1,62}$",
+      "title": "Key",
+      "type": "string"
+     },
+     "role": {
+      "$ref": "#/components/schemas/AgentRole",
+      "default": "standalone",
+      "description": "Only 'standalone' in M2."
+     },
+     "runtime_type": {
+      "description": "One of GET /runtimes.",
+      "examples": [
+       "python"
+      ],
+      "title": "Runtime Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "runtime_type",
+     "config"
+    ],
+    "title": "RegisterAgentRequest",
+    "type": "object"
+   },
+   "RegisterAgentResponse": {
+    "properties": {
+     "agent": {
+      "$ref": "#/components/schemas/AgentResponse"
+     },
+     "version": {
+      "$ref": "#/components/schemas/VersionResponse"
+     }
+    },
+    "required": [
+     "agent",
+     "version"
+    ],
+    "title": "RegisterAgentResponse",
+    "type": "object"
+   },
+   "RuntimeInfo": {
+    "properties": {
+     "description": {
+      "title": "Description",
+      "type": "string"
+     },
+     "details": {
+      "additionalProperties": true,
+      "title": "Details",
+      "type": "object"
+     },
+     "runtime_config_schema": {
+      "additionalProperties": true,
+      "title": "Runtime Config Schema",
+      "type": "object"
+     },
+     "type": {
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "description",
+     "runtime_config_schema",
+     "details"
+    ],
+    "title": "RuntimeInfo",
+    "type": "object"
+   },
+   "RuntimesResponse": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/RuntimeInfo"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "supported_roles": {
+      "items": {
+       "$ref": "#/components/schemas/AgentRole"
+      },
+      "title": "Supported Roles",
+      "type": "array"
+     }
+    },
+    "required": [
+     "items",
+     "supported_roles"
+    ],
+    "title": "RuntimesResponse",
+    "type": "object"
+   },
+   "UpdateDraftRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "config": {
+      "$ref": "#/components/schemas/AgentConfigRequest"
+     },
+     "expected_revision": {
+      "description": "Version revision last seen by the client.",
+      "minimum": 1.0,
+      "title": "Expected Revision",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_revision",
+     "config"
+    ],
+    "title": "UpdateDraftRequest",
+    "type": "object"
+   },
+   "UsageModel": {
+    "description": "Token usage for the execution.",
+    "properties": {
+     "input_tokens": {
+      "title": "Input Tokens",
+      "type": "integer"
+     },
+     "output_tokens": {
+      "title": "Output Tokens",
+      "type": "integer"
+     },
+     "total_tokens": {
+      "title": "Total Tokens",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "input_tokens",
+     "output_tokens",
+     "total_tokens"
+    ],
+    "title": "UsageModel",
+    "type": "object"
+   },
+   "ValidationError": {
+    "properties": {
+     "ctx": {
+      "title": "Context",
+      "type": "object"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "title": "Location",
+      "type": "array"
+     },
+     "msg": {
+      "title": "Message",
+      "type": "string"
+     },
+     "type": {
+      "title": "Error Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError",
+    "type": "object"
+   },
+   "VersionListResponse": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/VersionResponse"
+      },
+      "title": "Items",
+      "type": "array"
+     }
+    },
+    "required": [
+     "items"
+    ],
+    "title": "VersionListResponse",
+    "type": "object"
+   },
+   "VersionResponse": {
+    "properties": {
+     "agent_id": {
+      "format": "uuid",
+      "title": "Agent Id",
+      "type": "string"
+     },
+     "archived_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Archived At"
+     },
+     "config": {
+      "$ref": "#/components/schemas/AgentConfigResponse"
+     },
+     "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+     },
+     "number": {
+      "title": "Number",
+      "type": "integer"
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published At"
+     },
+     "revision": {
+      "description": "Send as expected_revision when updating this version.",
+      "title": "Revision",
+      "type": "integer"
+     },
+     "status": {
+      "$ref": "#/components/schemas/AgentLifecycleStatus"
+     },
+     "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+     },
+     "version_id": {
+      "format": "uuid",
+      "title": "Version Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "version_id",
+     "agent_id",
+     "number",
+     "status",
+     "revision",
+     "config",
+     "created_at",
+     "updated_at",
+     "published_at",
+     "archived_at"
+    ],
+    "title": "VersionResponse",
+    "type": "object"
+   },
+   "VersionRevisionRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_revision": {
+      "description": "Version revision last seen by the client.",
+      "minimum": 1.0,
+      "title": "Expected Revision",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_revision"
+    ],
+    "title": "VersionRevisionRequest",
+    "type": "object"
+   }
+  }
+ },
+ "info": {
+  "summary": "Reusable, provider-independent enterprise Agentic AI framework.",
+  "title": "RUN Agentic Core",
+  "version": "0.4.0"
+ },
+ "openapi": "3.1.0",
+ "paths": {
+  "/api/v1/agents": {
+   "get": {
+    "description": "Deterministic offset pagination (sorted by the chosen field, tie-broken by id). `q` is a case-insensitive substring match on key, display name and description.",
+    "operationId": "list_agents_api_v1_agents_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Q"
+      }
+     },
+     {
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/AgentLifecycleStatus"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Status"
+      }
+     },
+     {
+      "in": "query",
+      "name": "runtime_type",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 32,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Runtime Type"
+      }
+     },
+     {
+      "in": "query",
+      "name": "role",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/AgentRole"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Role"
+      }
+     },
+     {
+      "in": "query",
+      "name": "key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 63,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Key"
+      }
+     },
+     {
+      "in": "query",
+      "name": "sort",
+      "required": false,
+      "schema": {
+       "default": "key",
+       "enum": [
+        "key",
+        "-key",
+        "created_at",
+        "-created_at",
+        "updated_at",
+        "-updated_at"
+       ],
+       "title": "Sort",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 20,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "offset",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "minimum": 0,
+       "title": "Offset",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentListResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "List and search agents",
+    "tags": [
+     "Agent Management"
+    ]
+   },
+   "post": {
+    "description": "Creates the agent and its first DRAFT version (number 1). The key must be unique.",
+    "operationId": "register_agent_api_v1_agents_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RegisterAgentRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RegisterAgentResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Request body too large."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "Register an agent",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/mock/execute": {
+   "post": {
+    "description": "Runs the deterministic mock agent. No LLM or network access is involved.",
+    "operationId": "execute_mock_agent_api_v1_agents_mock_execute_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MockExecuteRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MockExecuteResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Request validation failed."
+     },
+     "500": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent execution failed."
+     },
+     "504": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent execution timed out (AGENT_TIMEOUT)."
+     }
+    },
+    "summary": "Execute the mock agent",
+    "tags": [
+     "Agents"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}": {
+   "get": {
+    "operationId": "get_agent_api_v1_agents__agent_id__get",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get an agent",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}/archive": {
+   "post": {
+    "description": "Archives the agent and all its versions atomically. Archived agents cannot execute.",
+    "operationId": "archive_agent_api_v1_agents__agent_id__archive_post",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ArchiveAgentRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ArchiveAgentResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "Archive an agent (irreversible)",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}/execute": {
+   "post": {
+    "description": "Runs the highest published version, or `version` if given. Input is validated against the version's input schema and output against its output schema.",
+    "operationId": "execute_agent_api_v1_agents__agent_id__execute_post",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExecuteAgentRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentExecuteResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Request body too large."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     },
+     "500": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Execution failed or produced invalid output."
+     },
+     "504": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Execution timed out (AGENT_TIMEOUT)."
+     }
+    },
+    "summary": "Execute a published agent version",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}/versions": {
+   "get": {
+    "operationId": "list_versions_api_v1_agents__agent_id__versions_get",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VersionListResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List versions",
+    "tags": [
+     "Agent Management"
+    ]
+   },
+   "post": {
+    "description": "Copies the base version (default: latest). At most one draft may exist per agent.",
+    "operationId": "create_draft_api_v1_agents__agent_id__versions_post",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CreateDraftRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VersionResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "Create a draft version",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}/versions/{number}": {
+   "get": {
+    "operationId": "get_version_api_v1_agents__agent_id__versions__number__get",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     },
+     {
+      "description": "Per-agent version number.",
+      "in": "path",
+      "name": "number",
+      "required": true,
+      "schema": {
+       "description": "Per-agent version number.",
+       "minimum": 1,
+       "title": "Number",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VersionResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get a version",
+    "tags": [
+     "Agent Management"
+    ]
+   },
+   "put": {
+    "description": "Only DRAFT versions can change. `expected_revision` must match (optimistic locking).",
+    "operationId": "update_draft_api_v1_agents__agent_id__versions__number__put",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     },
+     {
+      "description": "Per-agent version number.",
+      "in": "path",
+      "name": "number",
+      "required": true,
+      "schema": {
+       "description": "Per-agent version number.",
+       "minimum": 1,
+       "title": "Number",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/UpdateDraftRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VersionResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Request body too large."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "Replace a draft's configuration",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}/versions/{number}/archive": {
+   "post": {
+    "operationId": "archive_version_api_v1_agents__agent_id__versions__number__archive_post",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     },
+     {
+      "description": "Per-agent version number.",
+      "in": "path",
+      "name": "number",
+      "required": true,
+      "schema": {
+       "description": "Per-agent version number.",
+       "minimum": 1,
+       "title": "Number",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VersionRevisionRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VersionResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "Archive a version (irreversible)",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/agents/{agent_id}/versions/{number}/publish": {
+   "post": {
+    "operationId": "publish_version_api_v1_agents__agent_id__versions__number__publish_post",
+    "parameters": [
+     {
+      "description": "Stable agent identifier (UUID).",
+      "in": "path",
+      "name": "agent_id",
+      "required": true,
+      "schema": {
+       "description": "Stable agent identifier (UUID).",
+       "format": "uuid",
+       "title": "Agent Id",
+       "type": "string"
+      }
+     },
+     {
+      "description": "Per-agent version number.",
+      "in": "path",
+      "name": "number",
+      "required": true,
+      "schema": {
+       "description": "Per-agent version number.",
+       "minimum": 1,
+       "title": "Number",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VersionRevisionRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/VersionResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Agent or version not found."
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict: stale revision, lifecycle or archived-agent rule."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Validation failed."
+     }
+    },
+    "summary": "Publish a draft (immutable afterwards)",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  },
+  "/api/v1/executions": {
+   "get": {
+    "description": "Newest first (`started_at` descending, `execution_id` descending as tie-breaker). `version` requires `agent_id`. `items` and `total` come from one consistent snapshot, so a page past the end is empty but still reports the true `total`.",
+    "operationId": "list_executions_api_v1_executions_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "agent_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Agent Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "version",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Version"
+      }
+     },
+     {
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/ExecutionRecordStatus"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Status"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 20,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "offset",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "minimum": 0,
+       "title": "Offset",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ExecutionListResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Invalid query."
+     }
+    },
+    "summary": "List execution history",
+    "tags": [
+     "Executions"
+    ]
+   }
+  },
+  "/api/v1/executions/{execution_id}": {
+   "get": {
+    "description": "For LLM executions the response includes the ordered `attempts`: each model call with its route, dispatch state, outcome, safe error code, reported usage and estimated cost. A call is recorded durably *before* the provider is contacted, so an `interrupted` execution can show an attempt with outcome `outcome_unknown`: it may have been sent, and it is never replayed.",
+    "operationId": "get_execution_api_v1_executions__execution_id__get",
+    "parameters": [
+     {
+      "description": "Execution identifier (UUID).",
+      "in": "path",
+      "name": "execution_id",
+      "required": true,
+      "schema": {
+       "description": "Execution identifier (UUID).",
+       "format": "uuid",
+       "title": "Execution Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ExecutionResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Execution not found."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get one execution record",
+    "tags": [
+     "Executions"
+    ]
+   }
+  },
+  "/api/v1/health": {
+   "get": {
+    "description": "Returns 200 while the process is running. This is a liveness probe only; it does not check dependencies (see `/health/ready`).",
+    "operationId": "health_api_v1_health_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HealthResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Liveness check",
+    "tags": [
+     "Health"
+    ]
+   }
+  },
+  "/api/v1/health/ready": {
+   "get": {
+    "description": "Verifies that the selected repository backend is usable, within the configured readiness timeout. Returns 503 `NOT_READY` otherwise. Responses never contain connection strings, credentials, SQL or driver messages.",
+    "operationId": "ready_api_v1_health_ready_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReadinessResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "The service is not ready."
+     }
+    },
+    "summary": "Readiness check",
+    "tags": [
+     "Health"
+    ]
+   }
+  },
+  "/api/v1/runtimes": {
+   "get": {
+    "description": "Runtime types are registered by the host application at startup. Each entry describes the `runtime_config` accepted by agents of that type.",
+    "operationId": "list_runtimes_api_v1_runtimes_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RuntimesResponse"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "List supported runtime types and agent roles",
+    "tags": [
+     "Agent Management"
+    ]
+   }
+  }
+ },
+ "tags": [
+  {
+   "description": "Service liveness and readiness.",
+   "name": "Health"
+  },
+  {
+   "description": "Read-only execution history.",
+   "name": "Executions"
+  },
+  {
+   "description": "Agent execution.",
+   "name": "Agents"
+  },
+  {
+   "description": "Register, version, publish, archive and execute agents. State is durable with the PostgreSQL backend and lost on restart in memory mode.",
+   "name": "Agent Management"
+  }
+ ]
+}

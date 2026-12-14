@@ -296,6 +296,175 @@ class LlmBudgetExceededError(LlmError):
     default_message = "The execution would exceed its cost budget; nothing was sent."
 
 
+# --- prompt registry (M5) ---------------------------------------------------------------
+#
+# Details name declared variables and fixed vocabulary only: never template text, submitted
+# values or rendered output.
+
+
+class PromptNotFoundError(RunAgenticError):
+    code = "PROMPT_NOT_FOUND"
+    default_message = "The prompt was not found."
+
+
+class PromptVersionNotFoundError(RunAgenticError):
+    code = "PROMPT_VERSION_NOT_FOUND"
+    default_message = "The prompt version was not found."
+
+
+class PromptKeyConflictError(RunAgenticError):
+    code = "PROMPT_KEY_CONFLICT"
+    default_message = "A prompt with this key already exists."
+
+
+class PromptIdConflictError(RunAgenticError):
+    code = "PROMPT_ID_CONFLICT"
+    default_message = "A prompt with this identifier already exists."
+
+
+class PromptArchivedError(RunAgenticError):
+    code = "PROMPT_ARCHIVED"
+    default_message = "The prompt is archived and cannot be modified."
+
+
+class InvalidPromptConfigurationError(RunAgenticError):
+    code = "INVALID_PROMPT_CONFIGURATION"
+    default_message = "The prompt configuration is invalid."
+
+
+class PromptVariableInvalidError(RunAgenticError):
+    code = "PROMPT_VARIABLE_INVALID"
+    default_message = "The supplied variables do not satisfy the prompt's declared variables."
+
+
+class PromptRenderTooLargeError(RunAgenticError):
+    code = "PROMPT_RENDER_TOO_LARGE"
+    default_message = "The rendered prompt exceeds the allowed size."
+
+
+class PromptPinUnresolvableError(RunAgenticError):
+    """A published agent version pins a prompt version that cannot be used (integrity failure)."""
+
+    code = "PROMPT_PIN_UNRESOLVABLE"
+    default_message = "The prompt pinned by this agent version could not be resolved."
+
+
+class PromptRegistryUnavailableError(PersistenceUnavailableError):
+    """The application was built without prompt storage (a host's own persistence bundle)."""
+
+    code = "PROMPT_REGISTRY_UNAVAILABLE"
+    default_message = "The prompt registry is not available with the selected storage backend yet."
+
+
+# --- tool registry and invocation (M5) --------------------------------------------------
+
+
+class ToolNotFoundError(RunAgenticError):
+    code = "TOOL_NOT_FOUND"
+    default_message = "The tool does not exist."
+
+
+class ToolVersionNotFoundError(RunAgenticError):
+    code = "TOOL_VERSION_NOT_FOUND"
+    default_message = "The tool has no such version."
+
+
+class ToolKeyConflictError(RunAgenticError):
+    code = "TOOL_KEY_CONFLICT"
+    default_message = "A tool with this key already exists."
+
+
+class ToolIdConflictError(RunAgenticError):
+    code = "TOOL_ID_CONFLICT"
+    default_message = "A tool with this identifier already exists."
+
+
+class ToolArchivedError(RunAgenticError):
+    code = "TOOL_ARCHIVED"
+    default_message = "The tool is archived and cannot be modified."
+
+
+class InvalidToolConfigurationError(RunAgenticError):
+    code = "INVALID_TOOL_CONFIGURATION"
+    default_message = "The tool configuration is invalid."
+
+
+class ToolRegistryUnavailableError(PersistenceUnavailableError):
+    """The application was built without tool storage (a host's own persistence bundle)."""
+
+    code = "TOOL_REGISTRY_UNAVAILABLE"
+    default_message = "The tool registry is not available with the selected storage backend yet."
+
+
+class ToolNotPermittedError(RunAgenticError):
+    code = "TOOL_NOT_PERMITTED"
+    default_message = "This agent version is not permitted to call that tool."
+
+
+class ToolKindDisabledError(RunAgenticError):
+    code = "TOOL_KIND_DISABLED"
+    default_message = "Tools of this kind are disabled by the operator."
+
+
+class ToolApprovalRequiredError(RunAgenticError):
+    code = "TOOL_APPROVAL_REQUIRED"
+    default_message = "This tool requires approval, which is not available."
+
+
+class ToolInputInvalidError(RunAgenticError):
+    code = "TOOL_INPUT_INVALID"
+    default_message = "The tool arguments do not match the tool's input schema."
+
+
+class ToolOutputInvalidError(RunAgenticError):
+    code = "TOOL_OUTPUT_INVALID"
+    default_message = "The tool returned a result that does not match its output schema."
+
+
+class ToolLimitExceededError(RunAgenticError):
+    code = "TOOL_LIMIT_EXCEEDED"
+    default_message = "A tool invocation limit was exceeded."
+
+
+class ToolTimeoutError(RunAgenticError):
+    code = "TOOL_TIMEOUT"
+    default_message = "There is not enough time left to call the tool."
+
+
+class ToolUnavailableError(RunAgenticError):
+    code = "TOOL_UNAVAILABLE"
+    default_message = "The tool is not available in this deployment."
+
+
+class ToolOutcomeUnknownError(RunAgenticError):
+    """The call reached the tool and has no definitive result. It is never retried."""
+
+    code = "TOOL_OUTCOME_UNKNOWN"
+    default_message = "The tool call may or may not have completed."
+
+
+class ToolConnectionUnavailableError(RunAgenticError):
+    code = "TOOL_CONNECTION_UNAVAILABLE"
+    default_message = "The tool's connection is not available on this server."
+
+
+class ToolSchemaChangedError(RunAgenticError):
+    code = "TOOL_SCHEMA_CHANGED"
+    default_message = "The tool's advertised contract changed since it was published."
+
+
+class ToolRejectedError(RunAgenticError):
+    code = "TOOL_REJECTED"
+    default_message = "The tool's service refused the call."
+
+
+class ToolInvocationConflictError(PersistenceError):
+    """An invocation record was written twice (a programming or integrity error)."""
+
+    code = "TOOL_INVOCATION_CONFLICT"
+    default_message = "The tool invocation record cannot be changed."
+
+
 # --- startup / programming errors -------------------------------------------------------
 
 

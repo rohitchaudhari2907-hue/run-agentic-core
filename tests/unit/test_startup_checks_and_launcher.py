@@ -26,11 +26,12 @@ class _Driver(Exception):
     ("revisions", "reason"),
     [
         ([], "DATABASE_SCHEMA_MISSING"),
-        (["0002"], None),
-        (["0001"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # an M3 schema: migrate first, never auto
+        (["0003"], None),
+        (["0002"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # an M4 schema: migrate first, never auto
+        (["0001"], "DATABASE_SCHEMA_INCOMPATIBLE"),
         (["0000"], "DATABASE_SCHEMA_INCOMPATIBLE"),
-        (["0003"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # written by a newer release
-        (["0001", "0002"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # branched history
+        (["0004"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # written by a newer release
+        (["0002", "0003"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # branched history
     ],
 )
 def test_schema_revision_must_match_exactly(revisions: list[str], reason: str | None) -> None:

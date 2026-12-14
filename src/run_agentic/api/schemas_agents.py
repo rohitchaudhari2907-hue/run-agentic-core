@@ -6,8 +6,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from run_agentic.domain.agent_registry import AgentLifecycleStatus, AgentRole
+from run_agentic.domain.agent_registry import MAX_TOOL_PINS, AgentLifecycleStatus, AgentRole
 from run_agentic.domain.agents import ExecutionStatus
+from run_agentic.domain.tools import InvocationOutcome, ToolKind
 
 
 class _Strict(BaseModel):
@@ -24,6 +25,13 @@ class ExecutionConfigModel(_Strict):
     )
 
 
+class ToolPinModel(_Strict):
+    """An exact tool version the agent may call. There is no ``latest``."""
+
+    key: str = Field(examples=["add-numbers"])
+    version: int = Field(examples=[1])
+
+
 class AgentConfigRequest(_Strict):
     display_name: str = Field(min_length=1, max_length=100, examples=["Echo agent"])
     description: str = Field(default="", max_length=1000)
@@ -35,6 +43,14 @@ class AgentConfigRequest(_Strict):
         default_factory=dict, description="Runtime-specific configuration; see GET /runtimes."
     )
     execution: ExecutionConfigModel = Field(default_factory=ExecutionConfigModel)
+    tools: list[ToolPinModel] = Field(
+        default_factory=list,
+        max_length=MAX_TOOL_PINS,
+        description=(
+            "`python` agents only: exact published tool versions the handler may call, at most "
+            "one per key. Eligibility is checked at publication."
+        ),
+    )
 
 
 class RegisterAgentRequest(_Strict):
@@ -91,6 +107,7 @@ class AgentConfigResponse(BaseModel):
     output_schema: dict[str, Any]
     runtime_config: dict[str, Any]
     execution: ExecutionConfigResponse
+    tools: list[ToolPinModel] = Field(default_factory=list)
 
 
 class VersionResponse(BaseModel):
@@ -163,6 +180,32 @@ class CostInfo(BaseModel):
     price_table: str
 
 
+class PromptReferenceInfo(BaseModel):
+    """The exact prompt version the executed agent version pins (never its text or constants)."""
+
+    key: str
+    version: int
+
+
+class ToolCallResponse(BaseModel):
+    """One tool call or refusal. Never contains an argument, a result or a message."""
+
+    sequence: int
+    tool_key: str
+    tool_version: int | None = Field(
+        description="Pinned version; `null` when the key is not pinned."
+    )
+    kind: ToolKind | None
+    outcome: InvocationOutcome | None = Field(description="`null` while the call is in flight.")
+    dispatched: bool = Field(
+        description="`false` only when the tool was certainly not called (refused beforehand)."
+    )
+    error_code: str | None
+    duration_ms: float | None
+    argument_bytes: int | None
+    result_bytes: int | None
+
+
 class AgentExecuteResponse(BaseModel):
     execution_id: str
     correlation_id: str
@@ -186,6 +229,14 @@ class AgentExecuteResponse(BaseModel):
     attempt_count: int | None = Field(default=None, description="LLM agents only.")
     cost: CostInfo | None = Field(
         default=None, description="LLM agents only; `null` when usage or a price is unknown."
+    )
+    prompt: PromptReferenceInfo | None = Field(
+        default=None,
+        description="Pinned prompt key and version; `null` for agents with inline instructions.",
+    )
+    tool_calls: list[ToolCallResponse] | None = Field(
+        default=None,
+        description="Tool calls and refusals of this run; `null` when there were none.",
     )
 
 

@@ -59,6 +59,37 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.LlmRateLimitedError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.LlmQuotaExhaustedError: HTTPStatus.SERVICE_UNAVAILABLE,
     domain_errors.LlmProviderUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    # M5 prompt registry
+    domain_errors.PromptNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.PromptVersionNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.PromptKeyConflictError: HTTPStatus.CONFLICT,
+    domain_errors.PromptIdConflictError: HTTPStatus.CONFLICT,
+    domain_errors.PromptArchivedError: HTTPStatus.CONFLICT,
+    domain_errors.InvalidPromptConfigurationError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.PromptVariableInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.PromptRenderTooLargeError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.PromptRegistryUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    # M5 tool registry (invocation errors reach HTTP through executions from Phase 5)
+    domain_errors.ToolNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.ToolVersionNotFoundError: HTTPStatus.NOT_FOUND,
+    domain_errors.ToolKeyConflictError: HTTPStatus.CONFLICT,
+    domain_errors.ToolIdConflictError: HTTPStatus.CONFLICT,
+    domain_errors.ToolArchivedError: HTTPStatus.CONFLICT,
+    domain_errors.InvalidToolConfigurationError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.ToolRegistryUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    # Raised by a tool call that the agent handler did not catch (M5 Phase 5).
+    domain_errors.ToolNotPermittedError: HTTPStatus.FORBIDDEN,
+    domain_errors.ToolApprovalRequiredError: HTTPStatus.FORBIDDEN,
+    domain_errors.ToolKindDisabledError: HTTPStatus.CONFLICT,
+    domain_errors.ToolInputInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.ToolLimitExceededError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.ToolOutputInvalidError: HTTPStatus.BAD_GATEWAY,
+    domain_errors.ToolOutcomeUnknownError: HTTPStatus.BAD_GATEWAY,
+    domain_errors.ToolUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.ToolTimeoutError: HTTPStatus.GATEWAY_TIMEOUT,
+    domain_errors.ToolConnectionUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    domain_errors.ToolRejectedError: HTTPStatus.BAD_GATEWAY,
+    domain_errors.ToolSchemaChangedError: HTTPStatus.CONFLICT,
     # AgentOutputInvalidError, AgentExecutionError, PersistenceError, ExecutionIdConflictError
     # and unmapped errors fall back to 500.
 }

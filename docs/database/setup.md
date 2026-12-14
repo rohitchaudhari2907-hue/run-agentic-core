@@ -14,7 +14,7 @@ into the Claude conversation, committed, or stored in a script.** Claude Code ne
 | Runtime login role (the application) | `run_agentic_app` | `run_agentic_test_app` |
 
 Runtime role privileges: `CONNECT`, `USAGE` on schema `run_core`, `SELECT/INSERT/UPDATE` on the
-three business tables (granted per table by migrations), `SELECT` on `alembic_version`. It has **no**
+business tables (granted per table by migrations), `SELECT` on `alembic_version`. It has **no**
 `DELETE`, `TRUNCATE`, `CREATE`, `TEMP`, `REFERENCES`, `TRIGGER`, no role memberships and cannot
 `SET ROLE`. The application refuses to start as a superuser (checked at startup, Phase 6).
 
@@ -96,7 +96,7 @@ is the configured test role **and** this marker is present - all three together.
   command again: it resumes and re-verifies the final privilege model.
 * Table grants are explicit. Tables are created later by Alembic, which grants the runtime role
   exactly `SELECT, INSERT, UPDATE` on each business table and `SELECT` on `alembic_version`.
-  Re-running the script after migrations re-applies and re-verifies those grants.
+  Re-running the script after migrations re-applies and re-verifies them for `agents`, `agent_versions`, `agent_executions` and `alembic_version` only; the grants on later tables come from the migrations alone (specification 005 section 22.4).
 
 Optional hardening the script deliberately does **not** do, because it changes a shared system
 database: `REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;` (by default any role can connect to the

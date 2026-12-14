@@ -46,4 +46,72 @@ For `runtime_type: "llm"` agents `POST /agents/{id}/execute` adds `model`, `atte
 
 New error codes (specification 004, section 3): `LLM_REFUSED` and `LLM_CONTENT_FILTERED` (422), `LLM_INPUT_TOO_LARGE` and `LLM_BUDGET_EXCEEDED` (422), `LLM_ROUTE_NOT_ALLOWED` (409), `LLM_OUTPUT_INCOMPLETE`, `LLM_REQUEST_REJECTED` and `LLM_OUTCOME_UNKNOWN` (502), `LLM_PROVIDER_AUTH_FAILED`, `LLM_PROVIDER_NOT_CONFIGURED`, `LLM_RATE_LIMITED` (with `Retry-After`), `LLM_QUOTA_EXHAUSTED` and `LLM_PROVIDER_UNAVAILABLE` (503).
 
-Readiness (`GET /health/ready`) reports `schema: schema_incompatible` for any revision other than `0002`; an M3 database must be migrated explicitly first.
+Readiness (`GET /health/ready`) reports `schema: schema_incompatible` for any revision other than `0003`; an older database must be migrated explicitly first.
+
+## Prompt Registry (M5 Phase 1)
+
+Additive: the prompt endpoints are the only new operations; every v0.4.0 operation and schema is unchanged (`tests/api/test_openapi_compatibility.py` compares them with a baseline generated from the released code). Prompts follow the agent lifecycle (draft, published, archived; optimistic `expected_revision`; one draft at a time; published versions immutable). Storage follows `RUN_AGENTIC_REPOSITORY_BACKEND`: in memory (lost on restart, per application instance) or PostgreSQL revision `0003`.
+
+| Method and path | Purpose | Notes |
+|---|---|---|
+| `POST /api/v1/prompts` | Register | 201 + `Location`; body `{key, config:{display_name, description, system, user_template?, variables[]}}`; creates DRAFT version 1; 409 `PROMPT_KEY_CONFLICT`; 422 `INVALID_PROMPT_CONFIGURATION` (locations only). |
+| `GET /api/v1/prompts` | List | `q`, `status`, `key`, `sort`, `limit` 1-100, `offset`; same semantics as `GET /agents`. |
+| `GET /api/v1/prompts/{id}` | One prompt | `revision` is the `expected_prompt_revision` for drafts and archiving. |
+| `POST /api/v1/prompts/{id}/archive` | Archive prompt | Irreversible; archives every version; 409 `PROMPT_ARCHIVED` afterwards. |
+| `GET/POST /api/v1/prompts/{id}/versions` | List / create draft | The draft copies a base version (default latest); 409 `DRAFT_ALREADY_EXISTS`. |
+| `GET/PUT /api/v1/prompts/{id}/versions/{n}` | Read / replace a draft | `expected_revision`; 409 `VERSION_CONFLICT` (stale) or `VERSION_IMMUTABLE` (not a draft). |
+| `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`; 409 `INVALID_STATE_TRANSITION` for an illegal move. |
+| `POST .../versions/{n}/render` | Dry-run preview | `{variables}`; any version, drafts included; no provider is called, nothing is stored or logged. 200 `{system, user_text, system_chars, user_chars, variables_used, max_rendered_chars}`; 422 `PROMPT_VARIABLE_INVALID` (details name declared variables only, never values) or `PROMPT_RENDER_TOO_LARGE` (cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`, default 8000, counted in characters; exactly the cap is allowed). |
+
+Template language: `{{name}}` placeholders for declared variables (string, integer, number, boolean) and nothing else. Substitution is single pass, so a value containing `{{other}}` stays literal. `llm` agents pin an exact published version with `runtime_config.prompt = {key, version, variables}` instead of `instructions` (exactly one). `variables` binds the system template's variables; variables used only by `user_template` are read from input fields of the same name, which the agent's `input_schema` must declare with a matching type (required when the variable is). With a user template the rendered text is the user message and the input is not sent. A bad value at execution is 422 `PROMPT_VARIABLE_INVALID` or `PROMPT_RENDER_TOO_LARGE`, before any provider call; the execute response reports `prompt: {key, version}`. A new pin to a draft, archived or unknown version, or one that does not render, is refused at publication (422 `INVALID_AGENT_CONFIGURATION`); already-published agents keep running after the prompt version is archived.
+
+## Tool Registry (M5 Phase 4)
+
+Additive: eleven management operations. **No operation runs a tool**; only an agent execution does (below). Lifecycle, `expected_revision` rules and listing semantics are those of prompts and agents. Storage follows `RUN_AGENTIC_REPOSITORY_BACKEND` (in memory, or PostgreSQL revision `0003`). On PostgreSQL the recorded tool calls of an execution survive a restart and are never replayed.
+
+| Method and path | Purpose | Notes |
+|---|---|---|
+| `POST /api/v1/tools` | Register | 201 + `Location`; body `{key, kind, config:{display_name, description, input_schema, output_schema, side_effect, binding, requires_approval?, timeout_seconds?}}`; creates DRAFT version 1; 409 `TOOL_KEY_CONFLICT`; 422 `INVALID_TOOL_CONFIGURATION`. |
+| `GET /api/v1/tools` | List | `q`, `status`, `key`, `kind`, `sort`, `limit` 1-100, `offset`. |
+| `GET /api/v1/tools/kinds` | What this server offers | `enabled_kinds`, `implemented_kinds`, `python_handlers` (keys), `connections` (names only, never addresses). |
+| `GET /api/v1/tools/{id}` | One tool | `revision` is the `expected_tool_revision`. |
+| `POST /api/v1/tools/{id}/archive` | Archive tool | Irreversible; 409 `TOOL_ARCHIVED` afterwards. |
+| `GET/POST /api/v1/tools/{id}/versions` | List / create draft | 409 `DRAFT_ALREADY_EXISTS`. |
+| `GET/PUT /api/v1/tools/{id}/versions/{n}` | Read / replace a draft | 409 `VERSION_CONFLICT` or `VERSION_IMMUTABLE`. |
+| `POST .../versions/{n}/publish`, `.../archive` | Lifecycle | `{expected_revision}`. |
+
+`input_schema` must describe an object. `kind` accepts `python`, `rest` and `mcp`. A Python `binding` is exactly `{"handler": "<key>"}`; the key must be registered with `create_app(python_tools=...)` by the time the version is published (422 `binding.handler` / `not_registered`). `python -m run_agentic serve` registers none; `scripts/demo/m5_tool_host.py` registers `add-numbers`. `RUN_AGENTIC_TOOLS_ENABLED_KINDS` (empty by default) governs execution, not registration or publication.
+
+## REST tools (M5 Phase 6)
+
+Needs the `rest` extra and `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE`, read once at startup:
+
+```json
+{"connections": [{"name": "orders-test", "kind": "rest", "base_url": "http://127.0.0.1:8801",
+  "auth": {"header": "Authorization", "secret_env": "ORDERS_TEST_TOKEN", "prefix": "Bearer "}}]}
+```
+
+A REST `binding` is exactly `{"connection", "method", "path"}`: method `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; a relative path such as `/orders/{order_id}`. The input schema must set `additionalProperties: false`, and each `{name}` must be a required scalar property. Other properties go in the query (`GET`, `DELETE`) or a JSON body. Publication requires the connection to be configured (422 `binding.connection` / `not_configured`). Execution needs `rest` in `RUN_AGENTIC_TOOLS_ENABLED_KINDS`. The service must answer with JSON; redirects and retries are off. Further errors: 502 `TOOL_REJECTED` (the service refused the call), 503 `TOOL_CONNECTION_UNAVAILABLE`. The outcome rules are in specification 005 section 19.
+
+## MCP tools (M5 Phase 7)
+
+Needs the `mcp` extra and a connection of `"kind": "mcp"` with a `url` (Streamable HTTP; stdio is not supported):
+
+```json
+{"connections": [{"name": "mcp-test", "kind": "mcp", "url": "http://127.0.0.1:8802/mcp",
+  "auth": {"header": "Authorization", "secret_env": "MCP_TEST_TOKEN", "prefix": "Bearer "}}]}
+```
+
+An MCP `binding` is exactly `{"connection", "tool"}`. Publishing contacts the server, confirms the tool and stores `contract_hash` (advertised name, input schema and output schema), returned on the version. Publication errors: 422 `binding.connection` / `not_configured`, 422 `binding.tool` / `not_found`, 503 `TOOL_UNAVAILABLE`. At execution a changed contract is 409 `TOOL_SCHEMA_CHANGED` and nothing is called; publish a new version to accept the change. The result is `structuredContent`, or `{"text": [...]}` for text-only content. Execution needs `mcp` in `RUN_AGENTIC_TOOLS_ENABLED_KINDS`. Outcome rules: specification 005 section 20.
+
+## Agents calling tools (M5 Phase 5)
+
+A `python` agent pins exact published tool versions with `config.tools: [{"key", "version"}]` (optional, one per key, at most 16). Draft save checks the shape; publication requires each pin to be published and not archived (422 `INVALID_AGENT_CONFIGURATION`, `tools.<n>.…`). Archiving later does not stop a published agent. Its handler calls `request.tools.invoke(key, arguments)`; the interface works only during that execution.
+
+The execute response and `GET /api/v1/executions/{id}` report `tool_calls`: `sequence`, `tool_key`, `tool_version`, `kind`, `outcome`, `dispatched`, `error_code`, `duration_ms`, `argument_bytes`, `result_bytes`. Never arguments or results.
+
+A refusal the handler does not catch fails the execution: 403 `TOOL_NOT_PERMITTED` or `TOOL_APPROVAL_REQUIRED`, 409 `TOOL_KIND_DISABLED`, 422 `TOOL_INPUT_INVALID` or `TOOL_LIMIT_EXCEEDED`, 502 `TOOL_OUTPUT_INVALID` or `TOOL_OUTCOME_UNKNOWN`, 503 `TOOL_UNAVAILABLE`, 504 `TOOL_TIMEOUT`. The error body carries `correlation_id` but no execution ID: find the run with `GET /api/v1/executions?agent_id=…&status=failed` and match `correlation_id`.
+
+## Trying it
+
+The Swagger walkthrough for prompts and tools, on the test database, is [docs/testing/m5-manual-walkthrough.md](../testing/m5-manual-walkthrough.md).

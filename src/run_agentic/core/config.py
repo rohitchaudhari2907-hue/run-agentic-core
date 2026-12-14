@@ -185,6 +185,24 @@ class Settings(_SecretSafeSettings):
     llm_fallback_enabled: bool = Field(
         default=False, description="Operator opt-in for the fallback routes of published agents."
     )
+    prompts_max_rendered_chars: int = Field(
+        default=8000,
+        ge=1,
+        le=32_000,
+        description="Upper bound of each rendered prompt text (system and user), in characters.",
+    )
+    tools_enabled_kinds: str = Field(
+        default="",
+        description="Comma-separated tool kinds that may execute (python, rest, mcp). Empty: none.",
+    )
+    tools_connections_file: Path | None = Field(
+        default=None, description="JSON file of named tool connections (operator-owned)."
+    )
+    tools_max_argument_bytes: int = Field(default=65_536, ge=1, le=1_048_576)
+    tools_max_result_bytes: int = Field(default=262_144, ge=1, le=4_194_304)
+    tools_default_timeout_seconds: float = Field(default=10.0, gt=0, le=300)
+    tools_min_invocation_seconds: float = Field(default=1.0, ge=0, le=60)
+    tools_max_invocations_per_execution: int = Field(default=8, ge=1, le=100)
     llm_max_attempts: int = Field(default=3, ge=1, le=3)
     llm_max_output_tokens: int = Field(default=4096, ge=1, le=131_072)
     llm_max_cost_per_execution_usd: str | None = Field(
@@ -204,6 +222,20 @@ class Settings(_SecretSafeSettings):
         pattern=r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$",
         description="AWS region of Amazon Bedrock (for example us-east-1); required for `bedrock`.",
     )
+
+    @field_validator("tools_enabled_kinds")
+    @classmethod
+    def _known_tool_kinds(cls, value: str) -> str:
+        kinds = [item.strip() for item in value.split(",") if item.strip()]
+        if set(kinds) - {"python", "rest", "mcp"}:
+            msg = "RUN_AGENTIC_TOOLS_ENABLED_KINDS supports only: python, rest, mcp."
+            raise ValueError(msg)
+        return ",".join(kinds)
+
+    @property
+    def enabled_tool_kinds(self) -> frozenset[str]:
+        kinds = self.tools_enabled_kinds
+        return frozenset(kinds.split(",")) if kinds else frozenset()
 
     @field_validator("llm_providers", "llm_allowed_models")
     @classmethod
