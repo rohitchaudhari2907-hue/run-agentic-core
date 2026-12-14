@@ -8,6 +8,7 @@ from run_agentic.api.schemas_agents import (
     AgentConfigResponse,
     AgentResponse,
     CostInfo,
+    DelegatePinModel,
     ExecutionConfigResponse,
     ModelInfo,
     PromptReferenceInfo,
@@ -18,7 +19,12 @@ from run_agentic.api.schemas_agents import (
 from run_agentic.api.schemas_executions import AttemptResponse, ExecutionResponse
 from run_agentic.application.agent_registry import AgentConfigInput
 from run_agentic.application.llm_config import micros_to_usd
-from run_agentic.domain.agent_registry import AgentConfig, AgentSummary, AgentVersion
+from run_agentic.domain.agent_registry import (
+    AgentConfig,
+    AgentRef,
+    AgentSummary,
+    AgentVersion,
+)
 from run_agentic.domain.executions import ExecutionRecord
 from run_agentic.domain.json_types import thaw_json
 from run_agentic.domain.llm import AttemptRecord, ModelRunSummary
@@ -34,6 +40,7 @@ def to_config_input(config: AgentConfigRequest) -> AgentConfigInput:
         runtime_config=config.runtime_config,
         timeout_seconds=config.execution.timeout_seconds,
         tools=tuple(ToolRef(pin.key, pin.version) for pin in config.tools),
+        delegates=tuple(AgentRef(pin.key, pin.version) for pin in config.delegates),
     )
 
 
@@ -47,6 +54,7 @@ def to_config_response(config: AgentConfig) -> AgentConfigResponse:
         runtime_config=thaw_json(config.runtime_config),
         execution=ExecutionConfigResponse(timeout_seconds=config.execution.timeout_seconds),
         tools=[ToolPinModel(key=pin.key, version=pin.version) for pin in config.tools],
+        delegates=[DelegatePinModel(key=pin.key, version=pin.version) for pin in config.delegates],
     )
 
 

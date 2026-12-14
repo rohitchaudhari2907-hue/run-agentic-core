@@ -70,6 +70,13 @@ class InMemoryAgentRepository:
         summaries = [summarize(s) for aid in self._agents if (s := self._snapshot(aid))]
         return query_summaries(summaries, query)
 
+    async def find_version(self, key: str, number: int) -> ResolvedAgentVersion | None:
+        agent_id = self._keys.get(key)
+        if agent_id is None:
+            return None
+        version = self._versions[agent_id].get(number)
+        return None if version is None else ResolvedAgentVersion(self._agents[agent_id], version)
+
     async def resolve_executable(self, agent_id: UUID, number: int | None) -> ResolvedAgentVersion:
         snapshot = self._snapshot(agent_id)
         if snapshot is None:

@@ -1,6 +1,6 @@
 # RUN Agentic Solution — Master Roadmap
 
-Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M5 Phase 9. **v0.4.0 is released** (tag `v0.4.0` at `71d60fd`, merged to `main`); M4 **live-provider acceptance is pending** and the development database `run_agentic_db` has not been migrated (operator follow-ups, see M3 and M4).
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M6 Phase 1. **v0.5.0 is released** (tag `v0.5.0` at `034bc04`, merged to `main`); M4 **live-provider acceptance is pending** and the development database `run_agentic_db` has not been migrated (operator follow-ups, see M3 and M4).
 
 Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
 
@@ -12,8 +12,8 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 | M2 | Agent Management | core | M1 | ✅ |
 | M3 | Persistence and Execution History | core | M1 | ✅ (test-database scope) |
 | M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | 🟨 (v0.4.0 released; live acceptance pending) |
-| M5 | Prompt and Tool Management | core | M2, M3 | ✅ (test-database and loopback scope; `0.5.0` prepared locally, not released) |
-| M6 | Orchestration | core | M2, M3, M4, M5 | ⬜ |
+| M5 | Prompt and Tool Management | core | M2, M3 | ✅ (test-database and loopback scope; released as v0.5.0) |
+| M6 | Orchestration | core | M2, M3, M4, M5 | 🟨 (Phase 1 of 7) |
 | M7 | Knowledge and Memory | core | M3, M4 | ⬜ |
 | M8 | Security and Governance | core | M3 (auth foundations start earlier, see below) | ⬜ |
 | M9 | Observability and Evaluation | core | M3, M4, M6 | ⬜ |
@@ -42,14 +42,14 @@ Sequencing notes: M8 authentication/tenant context should be introduced before a
 ## M2 — Agent Management (core) ✅
 **Acceptance:** see [docs/specifications/002-agent-management.md](specifications/002-agent-management.md). Data is **in memory and lost on restart**; PostgreSQL arrives in M3 behind the same `AgentRepository` port.
 
-Scope note: the `supervisor` and `specialist` roles are part of the domain model but are deliberately rejected until orchestration (M6); those two capabilities stay ⬜ and are not part of M2 completion.
+Scope note: the `supervisor` and `specialist` roles were rejected in M2. Since M6 Phase 1 they can be registered and published; supervisors cannot yet be executed, so both capabilities stay open and are not part of M2 completion.
 
 - ✅ Agent Registry (register, get, list/search/paginate, drafts, versions, publish, archive)
 - ✅ Agent Factory and runtime registry (`mock` and `python` runtimes; extensible providers)
 - ✅ Agent configuration (configuration-driven agents; unimplemented settings rejected)
 - ✅ Custom Python agents (trusted, explicitly registered, frozen allowlist; no dynamic imports)
-- ⬜ Supervisor agents (role exists in the domain model; rejected until orchestration, M6)
-- ⬜ Specialist sub-agents (role exists in the domain model; rejected until orchestration, M6)
+- 🟨 Supervisor agents (registered and published with exact delegate pins since M6 Phase 1; not executable)
+- 🟨 Specialist sub-agents (registered, published and directly executable since M6 Phase 1; no delegation yet)
 - ✅ Agent versioning (immutable published versions, default-version selection, archive fallback)
 - ✅ Structured input and output schemas (restricted JSON Schema 2020-12, bounded validation)
 - ✅ Agent lifecycle management (DRAFT / PUBLISHED / ARCHIVED, optimistic concurrency)
@@ -71,12 +71,12 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 ## M4 — LLM Gateway and Providers (core) 🟨 (v0.4.0 released; live acceptance pending)
 **Specification:** [004-llm-gateway.md](specifications/004-llm-gateway.md) · ADR-0016 (gateway, provider SDKs, decision D3), ADR-0017 (attempt history and crash boundary, revision 0002).
 
-**Progress:** Phase 1 (domain, gateway, fake provider, `llm` runtime, configuration checks, the error/retry/fallback matrix), Phase 2 (revision `0002`, durable attempts, history API, reconciliation) and Phase 3 (the direct OpenAI Responses API adapter) Phase 4 (the Anthropic Messages adapter) and Phase 5 (the Amazon Bedrock Converse adapter) are implemented and verified **offline**, on memory and on the PostgreSQL test database (`run_agentic_test`, left at revision `0002`). **No live provider call has ever been made:** the OpenAI and Anthropic adapters are verified only against mocked HTTP transports with dummy keys, and the Bedrock adapter against the real AWS SDK with the HTTP send mocked and no AWS access possible; the opt-in live smoke tests are plan items, not run (they need explicit billing approval). Phase 6 (end-to-end demo `scripts/demo/m4_demo.py`, opt-in live smoke harness, acceptance review in specification 004 section 10, documentation, version `0.4.0` on the branch) is verified offline. **Released as v0.4.0** (merged to `main`, tag `v0.4.0` at `71d60fd`). M4 stays 🟨 because the acceptance sentence below requires a live provider. Per-provider status: fake ✅ verified · OpenAI 🟨 offline-verified, live unverified · Anthropic 🟨 offline-verified, live unverified · Bedrock 🟨 offline-verified, live unverified. The development database `run_agentic_db` has not been migrated. **Open operator follow-ups:** the live acceptance run of at least one provider (explicit billing approval required) and migrating `run_agentic_db` (owner-role backup first; a migration reaches `0002` today and, after M5 Phase 8, `0003`).
+**Progress:** Phase 1 (domain, gateway, fake provider, `llm` runtime, configuration checks, the error/retry/fallback matrix), Phase 2 (revision `0002`, durable attempts, history API, reconciliation) and Phase 3 (the direct OpenAI Responses API adapter) Phase 4 (the Anthropic Messages adapter) and Phase 5 (the Amazon Bedrock Converse adapter) are implemented and verified **offline**, on memory and on the PostgreSQL test database (`run_agentic_test`, left at revision `0002`). **No live provider call has ever been made:** the OpenAI and Anthropic adapters are verified only against mocked HTTP transports with dummy keys, and the Bedrock adapter against the real AWS SDK with the HTTP send mocked and no AWS access possible; the opt-in live smoke tests are plan items, not run (they need explicit billing approval). Phase 6 (end-to-end demo `scripts/demo/m4_demo.py`, opt-in live smoke harness, acceptance review in specification 004 section 10, documentation, version `0.4.0` on the branch) is verified offline. **Released as v0.4.0** (merged to `main`, tag `v0.4.0` at `71d60fd`). M4 stays 🟨 because the acceptance sentence below requires a live provider. Per-provider status: fake ✅ verified · OpenAI 🟨 offline-verified, live unverified · Anthropic 🟨 offline-verified, live unverified · Bedrock 🟨 offline-verified, live unverified. The development database `run_agentic_db` has not been migrated. **Open operator follow-ups:** the live acceptance run of at least one provider (explicit billing approval required) and migrating `run_agentic_db` (owner-role backup first; a migration now runs through `0003`).
 
 **Acceptance:** one provider-independent gateway serves mock and at least one live provider; routing and fallback are configuration-driven; token usage and cost are recorded per execution; budgets and max-turn/recursion limits are enforced. Live provider tests are opt-in and require explicit billing approval.
 
 - 🟨 Provider-independent LLM Gateway (port, gateway and fake provider verified; no live adapter yet)
-- 🟨 OpenAI integration (direct Responses API adapter per D3; offline-verified with a mocked transport; live behaviour unverified; the Agents SDK is reserved for M5/M6)
+- 🟨 OpenAI integration (direct Responses API adapter per D3; offline-verified with a mocked transport; live behaviour unverified; the Agents SDK is not used, ADR-0021)
 - 🟨 Anthropic integration (Messages API adapter; offline-verified with a mocked transport; live behaviour unverified; no temperature, see specification 004 section 8.1)
 - 🟨 Extensible AWS Bedrock integration (Converse adapter on `aiobotocore`; native structured output instead of the planned forced tool use; offline-verified against the real SDK with mocked AWS; live behaviour unverified; the Converse API reports no model identity, see specification 004 section 8.2)
 - ✅ Model configuration (versioned `runtime_config`; draft, publish and execution checks verified offline)
@@ -87,8 +87,8 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 - 🟨 Cost management (estimates from an operator price table, labelled and never presented when usage or price is unknown; the price loader and unit conversion are fully tested; no real provider prices have been loaded or checked)
 - 🟨 Maximum turns and recursion limits (M4 fixes one turn; recursion limits move to M6)
 
-## M5 — Prompt and Tool Management (core) ✅ (acceptance met; `0.5.0` prepared locally on branch `feature/m5-prompt-tool-management`, not merged or tagged)
-**Specification:** [005-prompt-and-tool-management.md](specifications/005-prompt-and-tool-management.md) · ADR-0018 (pinned prompt and tool references), ADR-0019 (tool execution security, invocation records, revision 0003). **Progress:** Phase 0 (specification, ADRs, assumption checks, roadmap and CLAUDE.md sync) **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (llm agents pin an exact prompt version)** are done and verified, as is **Phase 3 (user templates; the three adapters verified offline only)** (Phase 2: 1906 passed, 3 skipped, 97.56% branch coverage on `run_agentic_test`; details in specification 005 sections 14-15). **Phase 4 (tool registry, Python tools and invocation core)** and **Phase 5 (agents pin and call tools)** are done and verified in memory mode (specification 005 sections 17-18), as are **Phase 6 (REST tools through operator-named connections)** (section 19) and **Phase 7 (MCP tools over Streamable HTTP)** (section 20), both verified against loopback services only. **Phase 8 (revision `0003`, PostgreSQL storage for prompts, tools and tool calls)** is done and verified on `run_agentic_test` (section 21); `run_agentic_db` has not been migrated. **Phase 9 (repeatable demonstration, walkthrough, acceptance review, version `0.5.0`)** is done; the review maps every item below to tests and demo steps (specification 005 section 22). **Dependencies:** the roadmap requires M2 and M3 only. M5 does **not** depend on M4 live acceptance or on migrating `run_agentic_db`; it is verified on memory and on `run_agentic_test`. Two couplings are tracked: Phase 3 (`user_text`) edits the OpenAI, Anthropic and Bedrock adapters whose live behaviour is unverified (offline verification only), and Phase 8 added revision `0003`, so a later `run_agentic_db` migration runs through `0003`. Out of M5 by decision: a model-driven tool loop and recursion limits (M6), approval workflows, authentication, roles and tenants (M8), tool traces and metrics (M9), a standalone tool-invoke endpoint, stdio MCP.
+## M5 — Prompt and Tool Management (core) ✅ (acceptance met; released as `v0.5.0` (tag at `034bc04`, merged to `main`))
+**Specification:** [005-prompt-and-tool-management.md](specifications/005-prompt-and-tool-management.md) · ADR-0018 (pinned prompt and tool references), ADR-0019 (tool execution security, invocation records, revision 0003). **Progress:** Phase 0 (specification, ADRs, assumption checks, roadmap and CLAUDE.md sync) **Phase 1 (the prompt registry, memory mode only)** and **Phase 2 (llm agents pin an exact prompt version)** are done and verified, as is **Phase 3 (user templates; the three adapters verified offline only)** (Phase 2: 1906 passed, 3 skipped, 97.56% branch coverage on `run_agentic_test`; details in specification 005 sections 14-15). **Phase 4 (tool registry, Python tools and invocation core)** and **Phase 5 (agents pin and call tools)** are done and verified in memory mode (specification 005 sections 17-18), as are **Phase 6 (REST tools through operator-named connections)** (section 19) and **Phase 7 (MCP tools over Streamable HTTP)** (section 20), both verified against loopback services only. **Phase 8 (revision `0003`, PostgreSQL storage for prompts, tools and tool calls)** is done and verified on `run_agentic_test` (section 21); `run_agentic_db` has not been migrated. **Phase 9 (repeatable demonstration, walkthrough, acceptance review, version `0.5.0`)** is done; the review maps every item below to tests and demo steps (specification 005 section 22). **Dependencies:** the roadmap requires M2 and M3 only. M5 does **not** depend on M4 live acceptance or on migrating `run_agentic_db`; it is verified on memory and on `run_agentic_test`. Two couplings are tracked: Phase 3 (`user_text`) edits the OpenAI, Anthropic and Bedrock adapters whose live behaviour is unverified (offline verification only), and Phase 8 added revision `0003`, so a later `run_agentic_db` migration runs through `0003`. Out of M5 by decision: a model-driven tool loop (since moved to the tracked later items) and recursion limits (M6), approval workflows, authentication, roles and tenants (M8), tool traces and metrics (M9), a standalone tool-invoke endpoint, stdio MCP.
 
 **Acceptance:** prompts and tools are registered, versioned and referenced by agents; tool arguments and outputs are validated; tool permissions and allowlists are enforced; MCP and REST tools work against test servers.
 
@@ -106,6 +106,10 @@ Scope note: the `supervisor` and `specialist` roles are part of the domain model
 
 ## M6 — Orchestration (core)
 **Acceptance:** workflows combining sequential, parallel and conditional steps, handoffs and nested workflows run under shared context with timeouts and retries; interrupted runs resume from checkpoints; idempotency keys prevent duplicate side effects. LangGraph is evaluated at the start of this milestone (ADR) and adopted only if justified.
+
+**Specification:** [006-orchestration.md](specifications/006-orchestration.md) · ADR-0020 (LangGraph evaluated, not adopted), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, checkpoints and duplicate protection). **Branch:** `feature/m6-orchestration` from `v0.5.0`. **Progress:** Phase 0 (design, offline spike) accepted. Phase 1 (roles, delegate pins, `workflow` declaration and publication checks) is implemented and verified in memory and on the test database, without a migration; **no supervisor can be executed and no M6 item below is implemented yet**.
+
+The acceptance phrase "idempotency keys prevent duplicate side effects" is met in M6 by two separate mechanisms, *request deduplication* (a repeated request starts nothing) and *completed-step reuse* (a resume does not repeat a successful step). Neither is *external side-effect deduplication*, which only a target can provide and which M6 does not include; a fresh submission can repeat a side effect (specification 006, section 11).
 
 - ⬜ Supervisor-based orchestration
 - ⬜ Sequential execution
@@ -225,10 +229,17 @@ Starts after M3 for read-only screens; each screen requires its core API. No wor
 | A2 | Reusable business agents (RAG, tools, supervisors) | M4–M7 | ⬜ |
 | A3 | Evaluation datasets for the agents above | M9 | ⬜ |
 
+## Tracked later items (not yet assigned to a milestone)
+
+| Item | Origin | Needs |
+|---|---|---|
+| Multi-turn model tool loop and model-selected delegation, with turn limits | deferred from M5 to M6, then out of M6 (ADR-0021) | M6; tool calling in the gateway and adapters; its own specification |
+| Replay against targets that enforce deduplication | specification 006 section 11.3 | M6; operator declaration and conformance tests |
+
 ## Capability coverage check (CLAUDE.md §6)
 
 Agent Management → M2 · Orchestration → M6 · LLM Management → M1 (mock), M4 · Prompt Management → M5 · Tool Management → M5 · Knowledge and Memory → M7 · Deployment and Versioning → M10 · Monitoring and Evaluation → M1 (logging, correlation IDs), M9 · Security → M1 (validation, execution timeout), M8 · RUN Agentic Studio → S1–S6.
 
 ## Technology decisions pending
 
-LangGraph adoption (M6) · vector store choice (M7) · authentication provider (M8) · tracing backend (M9). Each requires an ADR before implementation.
+LangGraph (decided: not adopted in M6, ADR-0020) · vector store choice (M7) · authentication provider (M8) · tracing backend (M9). Each requires an ADR before implementation.

@@ -13,6 +13,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from run_agentic.application.agent_factory import AgentFactory
+from run_agentic.application.delegate_pins import DelegatePinService
 from run_agentic.application.ports import AgentRepository, SchemaValidator
 from run_agentic.application.tool_pins import ToolPinService
 from run_agentic.domain.agent_registry import (
@@ -20,6 +21,7 @@ from run_agentic.domain.agent_registry import (
     AgentConfig,
     AgentLifecycleStatus,
     AgentQuery,
+    AgentRef,
     AgentRole,
     AgentSnapshot,
     AgentSummary,
@@ -38,6 +40,7 @@ from run_agentic.domain.errors import (
     RunAgenticError,
     UnsupportedRoleError,
 )
+from run_agentic.domain.orchestration import role_issues
 from run_agentic.domain.tools import ToolRef
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,7 @@ class AgentConfigInput:
     runtime_config: Mapping[str, object]
     timeout_seconds: float | None = None
     tools: tuple[ToolRef, ...] = ()
+    delegates: tuple[AgentRef, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,12 +85,14 @@ class AgentRegistryService:
         schema_validator: SchemaValidator,
         *,
         max_timeout_seconds: float,
-        supported_roles: frozenset[AgentRole] = frozenset({AgentRole.STANDALONE}),
+        supported_roles: frozenset[AgentRole] = frozenset(AgentRole),
         clock: Clock = utc_now,
         id_factory: IdFactory = uuid4,
         tool_pins: ToolPinService | None = None,
+        delegate_pins: DelegatePinService | None = None,
     ) -> None:
         self._tool_pins = tool_pins or ToolPinService(None)
+        self._delegate_pins = delegate_pins or DelegatePinService(repository, max_depth=3)
         self._repository = repository
         self._factory = factory
         self._schema_validator = schema_validator
@@ -101,11 +107,14 @@ class AgentRegistryService:
 
     # --- validation ----------------------------------------------------------------------
 
-    def _validate_config(self, runtime_type: str, config: AgentConfig) -> None:
+    def _validate_config(self, runtime_type: str, role: AgentRole, config: AgentConfig) -> None:
         try:
             self._factory.validate_runtime_config(runtime_type, config.runtime_config)
         except RunAgenticError as exc:
             raise _with_prefix(exc, "runtime_config") from None
+        issues = role_issues(role, runtime_type, config)
+        if issues:
+            raise InvalidAgentConfigurationError(details=issues)
         if config.tools and not self._factory.supports_tools(runtime_type):
             raise InvalidAgentConfigurationError(
                 details=[ErrorIssue(("tools",), "This runtime cannot call tools.", "unsupported")]
@@ -127,7 +136,9 @@ class AgentRegistryService:
                 ]
             )
 
-    def _build_config(self, runtime_type: str, raw: AgentConfigInput) -> AgentConfig:
+    def _build_config(
+        self, runtime_type: str, role: AgentRole, raw: AgentConfigInput
+    ) -> AgentConfig:
         config = AgentConfig(
             display_name=raw.display_name,
             description=raw.description,
@@ -136,8 +147,9 @@ class AgentRegistryService:
             runtime_config=raw.runtime_config,  # type: ignore[arg-type]
             execution=ExecutionConfig(timeout_seconds=raw.timeout_seconds),
             tools=raw.tools,
+            delegates=raw.delegates,
         )
-        self._validate_config(runtime_type, config)
+        self._validate_config(runtime_type, role, config)
         return config
 
     async def _require_snapshot(self, agent_id: UUID) -> AgentSnapshot:
@@ -164,7 +176,7 @@ class AgentRegistryService:
             updated_at=now,
             last_version_number=1,
         )
-        config = self._build_config(command.runtime_type, command.config)
+        config = self._build_config(command.runtime_type, command.role, command.config)
         first = AgentVersion(
             version_id=self._id_factory(),
             agent_id=agent.agent_id,
@@ -223,7 +235,7 @@ class AgentRegistryService:
     ) -> AgentVersion:
         snapshot = await self._require_snapshot(agent_id)
         ensure_agent_mutable(snapshot.agent)
-        new_config = self._build_config(snapshot.agent.runtime_type, config)
+        new_config = self._build_config(snapshot.agent.runtime_type, snapshot.agent.role, config)
         updated = await self._repository.update_draft(
             agent_id, number, new_config, expected_revision=expected_revision, now=self._clock()
         )
@@ -241,7 +253,7 @@ class AgentRegistryService:
             raise AgentVersionNotFoundError
         if current.status is AgentLifecycleStatus.DRAFT:
             # The repository's compare-and-swap ensures the validated config is the one published.
-            self._validate_config(snapshot.agent.runtime_type, current.config)
+            self._validate_config(snapshot.agent.runtime_type, snapshot.agent.role, current.config)
             try:
                 self._factory.validate_for_publish(snapshot.agent.runtime_type, current.config)
                 await self._factory.avalidate_for_publish(
@@ -251,6 +263,12 @@ class AgentRegistryService:
                 raise _with_prefix(exc, "runtime_config") from None
             if current.config.tools:
                 issues = await self._tool_pins.new_pin_issues(current.config.tools)
+                if issues:
+                    raise InvalidAgentConfigurationError(details=issues)
+            if current.config.delegates:
+                issues = await self._delegate_pins.new_pin_issues(
+                    snapshot.agent.key, current.config.delegates
+                )
                 if issues:
                     raise InvalidAgentConfigurationError(details=issues)
         published = await self._repository.publish_version(

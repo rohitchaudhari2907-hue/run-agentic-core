@@ -533,6 +533,48 @@ class AgentRepositoryContract:
         assert again is not None
         assert again.versions[0].config.input_schema["type"] == "object"
 
+    # --- exact version lookup by key -----------------------------------------------------
+
+    async def test_find_version_returns_the_exact_version_in_any_state(
+        self, repository: AgentRepository
+    ) -> None:
+        agent = await seed_published(repository, "lookup-one")
+        await repository.create_draft(
+            agent.agent_id,
+            make_config("V2"),
+            version_id=uuid4(),
+            expected_agent_revision=agent.revision,
+            now=LATER,
+        )
+        first = await repository.find_version("lookup-one", 1)
+        second = await repository.find_version("lookup-one", 2)
+        assert first is not None
+        assert second is not None
+        assert (first.agent.agent_id, first.version.number) == (agent.agent_id, 1)
+        assert (first.version.status, second.version.status) == (S.PUBLISHED, S.DRAFT)
+        assert (first.version.config.display_name, second.version.config.display_name) == (
+            "V1",
+            "V2",
+        )
+
+    async def test_find_version_is_none_for_an_unknown_key_or_number(
+        self, repository: AgentRepository
+    ) -> None:
+        await seed(repository, "lookup-one")
+        assert await repository.find_version("lookup-two", 1) is None
+        assert await repository.find_version("lookup-one", 2) is None
+        assert await repository.find_version("lookup-one", 0) is None
+
+    async def test_find_version_shows_archival(self, repository: AgentRepository) -> None:
+        agent = await seed_published(repository, "lookup-one")
+        await repository.archive_agent(
+            agent.agent_id, expected_agent_revision=agent.revision, now=LATER
+        )
+        found = await repository.find_version("lookup-one", 1)
+        assert found is not None
+        assert found.agent.is_archived
+        assert found.version.status is S.ARCHIVED
+
     # --- listing -------------------------------------------------------------------------
 
     async def test_listing_is_paginated_and_deterministic(

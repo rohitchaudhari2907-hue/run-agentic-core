@@ -200,6 +200,10 @@ class AgentRepository(Protocol):
     ) -> AgentSnapshot:
         """Archive the agent and all its non-archived versions atomically."""
 
+    async def find_version(self, key: str, number: int) -> ResolvedAgentVersion | None:
+        """The exact version of the agent with ``key``, in any lifecycle state, or ``None``."""
+        ...
+
     async def resolve_executable(self, agent_id: UUID, number: int | None) -> ResolvedAgentVersion:
         """Select the version to execute from one consistent snapshot.
 

@@ -1,0 +1,423 @@
+# Specification 006 - Orchestration (M6)
+
+Status: **Phase 1 implemented (section 15.1): supervisors can be registered and published, not executed. Everything else is design.** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). API shapes, settings and error codes of later phases are **provisional**. Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
+
+## 1. Goal and roadmap acceptance
+
+> Workflows combining sequential, parallel and conditional steps, handoffs and nested workflows run under shared context with timeouts and retries; interrupted runs resume from checkpoints; idempotency keys prevent duplicate side effects. LangGraph is evaluated at the start of this milestone (ADR) and adopted only if justified. (docs/ROADMAP.md, M6)
+
+The M1-M5 guarantees stay: one deadline per execution, history that fails closed, nothing that may have been delivered is silently replayed, no inputs, outputs or prompts in history or logs, no external tracing. M6 adds one bounded exception to the payload rule: the checkpoint store (section 9).
+
+**Out of scope:** a model-driven multi-turn tool loop and model-selected delegation (tracked in the roadmap as a later item), the OpenAI Agents SDK, approvals, authentication and tenants (M8), trace views and metrics (M9), deployments and workflow versioning beyond immutable agent versions (M10), Studio and the agents repository.
+
+## 2. User story (synthetic)
+
+A developer publishes a specialist `datapoint-lookup` and a supervisor `qsuite-supervisor` that pins it at version 1. They execute the supervisor through the existing execute endpoint. The response and the history show which specialist version ran, under which child execution ID, and what was refused. The first phase in which this runs in Swagger is Phase 2 (memory mode).
+
+## 3. Contracts
+
+### 3.1 Roles, runtimes and pins
+
+| Role | Runtime types | `delegates` | Can be delegated to | Can be executed directly |
+|---|---|---|---|---|
+| `standalone` | any non-`workflow` | none | no | yes |
+| `specialist` | any non-`workflow` | none in M6 | yes | yes |
+| `supervisor` | `workflow` or `python` | at least one | yes (nesting) | yes |
+
+`AgentConfig.delegates` is a list of exact `{key, version}` pins, at most one per key, with no `latest`. `config_schema_version` is 3 only when it is non-empty, so configurations that do not delegate are stored exactly as in v0.5.0.
+
+A draft checks shape and the table above (a supervisor draft needs at least one pin), not whether pins resolve. **Publication** requires: every pin resolves to a published version of a non-archived `specialist` or `supervisor`; the agent's own key appears nowhere in the pin graph; the number of delegation levels is within `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH`; every workflow step names a pinned key; every pointer refers to the input or to an earlier step. Eligibility (published, not archived, role) is checked for the **direct** pins only.
+
+Publication and delegation are two different checks:
+
+| When | Checked | Not checked |
+|---|---|---|
+| **Publication** | eligibility of the direct pins; self-reference and depth over the whole pin graph | whether a pin further down has been archived since its own supervisor was published |
+| **Every delegation** (section 3.3) | the one target about to run, again: the pinned version exists and is published, neither it nor its agent is archived, its key is not disabled | anything below that target, which is checked when that target delegates |
+
+A successful publication is therefore no promise that a later delegation is allowed.
+
+Cycles between versions cannot form, because a pin targets an already published, immutable version. At run time the same agent **key** is also refused twice on the call stack.
+
+### 3.2 Who chooses and who executes
+
+Delegation is **deterministic**: a published workflow, or trusted Python code, chooses the delegate. A model may influence the choice only through structured output: an `llm` specialist returns a value of an enum in its output schema, the output is validated, and a `when` condition reads it. A model never names an agent. The offline fake provider gains a model name `choose` that returns the first enum value.
+
+`AgentDelegator` (new, application layer) executes every delegation by running the delegate through the existing `ExecuteRegisteredAgentUseCase`.
+
+| Concern | Single owner |
+|---|---|
+| Choosing the delegate | workflow configuration or trusted supervisor code |
+| Executing and recording the delegation | `AgentDelegator` |
+| Model routing, fallback, attempt retries | `LlmGateway`, unchanged (ADR-0016, ADR-0017) |
+| Delegation retries | `AgentDelegator`, section 7 |
+| Tool retries | none (M5) |
+| Deadline | the root use case creates it; children receive a slice (section 10) |
+| Usage and cost | the `AttemptLog` of the execution that dispatched the call; a parent's columns hold its own attempts only and tree totals are derived when read |
+
+### 3.3 Executability and operator disablement
+
+Checked immediately before each delegation, before any child record exists:
+
+- an archived agent or delegate version is refused (`DELEGATE_NOT_EXECUTABLE`). This differs on purpose from prompt and tool pins, which keep working when archived (ADR-0018); ADR-0007 governs agents;
+- a key listed in `RUN_AGENTIC_DISABLED_AGENTS` (read at startup) is refused (`DELEGATE_DISABLED`).
+
+**Operator disablement covers every execution of that key, at every version:** direct root execution (`AGENT_DISABLED`, no execution record, like an archived agent), delegation, handoff, and the resume of a run whose supervisor or remaining delegate is disabled. It does not block registration or publication, and it does not concern the unregistered `/agents/mock/execute` endpoint.
+
+### 3.4 Identity and context
+
+Each child has its own `execution_id`, generated by the delegator. Children **inherit the correlation ID**, which groups logs only: it can be supplied by a client and reused. The durable parent/child link is the delegation record. The **run ID** is the execution ID of the first root execution and stays the same across resumes.
+
+`ExecutionContext` gains optional `parent`, `agents` (the delegation capability, closed after use like `tools`) and `tree` (limits, budget, call stack). All default to `None`, so existing runtimes and handlers are unchanged. `HandlerRequest` gains an optional `agents`.
+
+Child input is validated against the child's schema before the child is created; child output is validated by the child, and the supervisor's output by the supervisor. Child output is **untrusted data**: it never enters system instructions, configuration, or an agent or tool name. A child receives only the fields the step maps to it.
+
+## 4. Workflow runtime
+
+`runtime_config` of a `workflow` supervisor:
+
+```json
+{"steps": [
+   {"id": "route", "delegate": "intent-router", "input": {"question": "/input/question"}},
+   {"id": "lookup", "delegate": "datapoint-lookup", "input": {"metric": "/input/metric"},
+    "when": {"equals": ["/steps/route/output/route", "datapoint"]}},
+   {"parallel": [
+      {"id": "left", "delegate": "a", "input": {}},
+      {"id": "right", "delegate": "b", "input": {}}]},
+   {"id": "final", "handoff": "writer", "input": {"facts": "/steps/left/output"}}],
+ "output": {"answer": {"first_of": ["/steps/lookup/output", "/steps/left/output"]}}}
+```
+
+- **Steps** run in order. Step IDs are unique in the workflow. Conditions are `equals`, `not_equals` and `exists`; there is no expression language. A skipped step creates no delegation and has no output.
+- **Handoff** is a terminal delegation: its output becomes the supervisor's output, must satisfy the supervisor's output schema, and `output` is not used on that path.
+- **Nesting:** a delegate may itself be a supervisor.
+- **State** is the read-only document `{input, steps}`. There is no shared mutable state.
+- **What is accepted today (Phase 1):** `steps` of `{id, delegate, input}` (1 to 16) and `output`, both mappings of field name to pointer. `when`, `parallel`, `handoff`, `first_of` and `compensate` are rejected as unsupported until the phase that executes them.
+
+### 4.1 Parallel steps and merge rules
+
+A `parallel` group holds delegations. Their inputs may read only `/input` and steps completed **before** the group. Each branch writes only `/steps/<its id>/output`, so the merge is a union with no conflicts, in declaration order regardless of finishing order. At most `max_parallel_branches` run at once.
+
+When a branch fails, **no new branch is launched**. Started branches are not cancelled for that reason, because cancelling one would create an unknown outcome; they are **bounded by the execution's shared deadline**, at which point they are cancelled and recorded as such. The group then fails with the first failure in declaration order, and the run is `failed`. A handler that blocks the event loop cannot be interrupted (ADR-0010).
+
+### 4.2 Compensation
+
+A step may declare `compensate: {delegate, input}`. After a definitive workflow failure, compensations of **successful** steps run in reverse order, as ordinary delegations, once, without automatic retry. Steps with an unknown outcome are never compensated automatically. No compensation runs after cancellation, timeout or a crash; history reports what succeeded.
+
+## 5. Trusted Python supervisors
+
+Their control flow is code and cannot be reconstructed from records. Policy:
+
+- they may delegate through `request.agents`, to pinned keys only, sequentially or concurrently within the branch limit;
+- they get the same delegation records, limits, budget reservations and reconciliation as workflows;
+- **they are not resumable** (`RUN_NOT_RESUMABLE`), no checkpoint payload is stored for them, and they have no step retry or compensation;
+- a Python supervisor used as a delegate is treated as one opaque leaf step (section 8).
+
+A developer who needs resume uses a `workflow` supervisor.
+
+## 6. Delegation events
+
+Four distinct events, each durable:
+
+| # | Event | Written | What its **absence** proves |
+|---|---|---|---|
+| 1 | **Child created**: delegation record and child execution record, one transaction | before anything runs | no child exists; nothing happened |
+| 2 | **Handler started**: mark committed before the child runtime is invoked; if it cannot be stored the runtime is not invoked | before the delegate runs | the delegate never ran (it is invoked only after this commit) |
+| 3 | **External delivery**: model attempt or tool call announced `in_flight` (existing records) | before each dispatch | **nothing.** Trusted Python code can do I/O that RUN never records |
+| 4 | **Resolved**: the child's terminal write resolves the delegation in the same transaction | when the child ends | the outcome is not known from this record |
+
+Delegation outcomes: `succeeded`, `failed`, `timed_out`, `cancelled`, `not_dispatched` (refused, or never started) and `outcome_unknown` (the child did not complete, and it was interrupted or one of its model attempts or tool calls is `outcome_unknown`). A child that completes with a valid output is `succeeded`, even if its handler caught an unknown tool outcome; that call stays visible in the child's history. In the API `dispatched` means "the handler-start mark exists".
+
+**Reconciliation** processes a stale tree in one transaction:
+
+1. a delegation whose child already has a terminal status is resolved from that status;
+2. a delegation that was created but never started becomes `not_dispatched`, and its child `failed` with `DELEGATION_NOT_STARTED`;
+3. a started delegation with a `running` child becomes `outcome_unknown`, and the child `interrupted`.
+
+The start mark and reconciliation are compare-and-swaps on the same state, so only one can win.
+
+## 7. Retries
+
+- **Model attempts:** unchanged M4 contract. The gateway retries definitive rejections (for example a rate limit) and never an ambiguous outcome.
+- **Delegations:** off by default; a workflow step may set `max_attempts` up to 3. A retry is allowed **only when the delegate's handler provably never started** and the failure is transient: the delegate could not be read, or the creation or start mark could not be stored. Nothing after the start mark is retried, including timeouts, model errors and tool errors.
+- Deterministic refusals (not permitted, invalid input, disabled, archived, limits) are never retried.
+- Each retry is a new delegation record with `retry_of`, and counts against the run's delegation limit.
+
+A missing tool record, a tool or agent marked idempotent, or an idempotency key alone is **not** sufficient evidence to replay work that may have been delivered.
+
+## 8. Checkpoint and resume
+
+Only runs whose root is a `workflow` supervisor can resume.
+
+**Run states:** `running`, `suspended` (resumable), `blocked`, `completed`, `failed`, `expired`. A run that ends by a definitive error is `failed`. A run that ends by crash, cancellation or timeout is `suspended` if **every leaf step that started also succeeded and its output is retained**, and `blocked` otherwise. A leaf is any delegate that is not a `workflow`; a nested `workflow` is transparent, so its own steps are evaluated and it is re-entered on resume.
+
+**Atomic step completion:** the child's `completed` status, the delegation's `succeeded` outcome and the step's checkpoint are one transaction. If it fails, the workflow starts no further step.
+
+**Resume** (`POST /api/v1/executions/{id}/resume`, any execution of the run):
+
+1. refused while the owning execution is still `running` (`RESUME_NOT_READY`): a crashed run is resumable only after reconciliation, which needs the deadline plus the recovery grace period to have passed;
+2. refused if the run is `blocked` (`RESUME_BLOCKED`), `completed` (`RUN_ALREADY_COMPLETED`), `failed`, `expired` or not a workflow (`RUN_NOT_RESUMABLE`), or if the pinned supervisor version is no longer executable or is disabled;
+3. **claim:** one transaction changes `suspended` to `running`, increments the run's fencing number and inserts the new root execution record. Exactly one caller wins; others get `RESUME_IN_PROGRESS`;
+4. every later write by the owner (child creation, start mark, checkpoint, reservation) is conditional on its fencing number, so an old owner that wakes up cannot start anything;
+5. **completed steps are reused**, not executed: their stored outputs feed the remaining mappings and conditions, which therefore take the same branches. The new execution lists them as `reused`.
+
+A fencing number cannot recall a request already on the wire. That is why a started step without success blocks.
+
+In M6 `blocked` is final: RUN offers no way to declare that a write did or did not happen. An operator checks the target system and, if appropriate, submits a new execution.
+
+## 9. Checkpoint contents, bounds and deletion
+
+- **Stored:** the run's root input and the validated output of each successful step. Nothing else: no prompts, rendered text, tool arguments or results, model transcripts or provider messages. A step output may itself contain sensitive data.
+- **Bounds:** each entry is within the existing payload limit (64 KiB); a run has at most 1 + 16 entries, so about 1.1 MiB.
+- **Never** copied into execution history, logs, errors or traces, and not returned by any endpoint.
+- **Kept or cleared, by run state.** Clearing sets the payload column to `NULL`, so the runtime role still needs no `DELETE`.
+
+  | Run state | Checkpoints |
+  |---|---|
+  | `running` | kept |
+  | `suspended` (interrupted, cancelled or timed out, and eligible for resume) | **kept** until the run expires |
+  | `completed`, `failed`, `blocked` | cleared in the same transaction that sets the state |
+  | `expired` | cleared by the next cleanup pass |
+
+- **Expiry** is fixed when the run is created: creation plus `RUN_AGENTIC_ORCHESTRATION_CHECKPOINT_RETENTION_SECONDS` (default 86400, maximum 7 days). A resume does not extend it. A running execution is never cleared under its feet; resume checks the expiry itself, whether or not a cleanup has run. Cleanup runs in the startup pass and in `reconcile-executions`, after reconciliation; there is no scheduler, so expired bytes can remain until one of them runs.
+- **Limitation:** clearing is logical. Database write-ahead log, dead tuples and backups may still hold the bytes.
+
+## 10. Deadlines, limits and budget
+
+**Deadlines.** Every root execution, original or resume, gets `min(server timeout, supervisor timeout)`. A child gets `min(its own timeout, parent remaining - reserve)` and none starts with less than the minimum slice. Parallel branches share the same remaining time; it is not divided. Back-off draws on it too. Retention bounds the wall-clock life of a run.
+
+**Limits** (operator caps; a supervisor may set lower values): depth 3, delegations per run 16, parallel branches 4, the same key once on the stack. Depth, count and budget accumulate across resumes; time does not.
+
+**Tree budget** (only when the operator or the supervisor sets one; the stricter wins). The M4 per-execution pre-flight is unchanged. In addition, a durable **reservation** keyed by `(execution_id, attempt_number)` is created in the same transaction as the attempt announcement, with the run locked, holding the worst-case cost. If the sum would exceed the budget, or the route has no price, the attempt is not dispatched (`LLM_BUDGET_EXCEEDED`). Settlement replaces the worst case with the estimate only when usage is known; unknown usage and crashes keep the worst case. Reservations are never reset by a resume.
+
+## 11. Three kinds of duplicate protection
+
+They solve different problems. None implies another.
+
+| Mechanism | Stops | Scope | Does not stop | In M6 |
+|---|---|---|---|---|
+| **Request deduplication** (11.1) | the same request starting a second run | one agent and key, until expiry | a new or missing key, or an expired one | Phase 6 |
+| **Completed-step reuse** (section 8) | a resume executing a step that succeeded | one run | a new submission; steps without a confirmed success (the run is blocked) | Phase 6 |
+| **External side-effect deduplication** (11.3) | the target applying a delivery twice | a target that guarantees it | anything sent to other targets | **no** |
+
+### 11.1 Request deduplication (Phase 6)
+
+Optional `Idempotency-Key` header (8-128 characters of `[A-Za-z0-9._-]`) on execution of any registered agent.
+
+- **Scope:** agent ID and key. There are no principals until M8, so every caller of one agent shares the key space, and a caller who repeats another's key and input learns that execution's ID and status.
+- **Fingerprint:** a hash of the requested version (as sent) and the input. RUN stores the two hashes, never the key or input, in the same transaction as the root execution record.
+- **Expiry:** `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS` after creation (default 86400, maximum 7 days). An entry is never removed while its original execution is still `running`. After expiry the key is new, and reusing it starts a new run that can repeat side effects. In memory mode entries are lost on restart.
+
+| Situation | Response | Runs anything? |
+|---|---|---|
+| New key | normal | yes |
+| Same key and fingerprint, **whatever the original's status, including still running** (also two simultaneous first requests: exactly one starts) | 200 `{execution_id, status, run, duplicate: true}` with the **original** execution ID and its current status, header `Idempotency-Replayed: true`. No output: history holds none | no |
+| Same key, different fingerprint | 409 `IDEMPOTENCY_KEY_REUSED`; the original ID is not disclosed | no |
+
+A request refused before an execution record exists (unknown or disabled agent) does not consume the key. An interrupted original is continued with resume, not by sending the request again.
+
+### 11.2 Blocked runs: inspecting the target
+
+`blocked` is final. Before submitting anything new:
+
+1. `GET /api/v1/executions/{id}` shows which step is `outcome_unknown` and the child execution ID; the child shows the tool key, version and outcome.
+2. The pinned tool version (`GET /api/v1/tools/{id}/versions/{n}`) names the connection and, for REST, the method and path, or for MCP the remote tool.
+3. In the **target system's own records**, look for that operation between the child's `started_at` and `completed_at`, matching business values from the request you sent. RUN stores no arguments, keeps no per-call timestamp in the API and sends the target no execution or correlation ID, so it cannot identify the record for you.
+
+**A fresh submission can repeat the side effect.** It is a new run with new execution IDs: no checkpoint is reused, every step runs again, including writes that did succeed, and the target is given nothing that lets it recognise a repeat. A new idempotency key only protects the new request against itself. (Sending the old key returns the old execution and runs nothing.) Submit again only when repeating every write is acceptable or the target shows it did not happen; otherwise finish the work in the target system.
+
+### 11.3 External side-effect deduplication (contract only; not in M6)
+
+Replaying a delivery whose result is unknown is safe only if the **target** refuses the duplicate. Before RUN may ever do it, all of these must hold:
+
+1. the operator declares on the named connection that the target deduplicates, with the header name and its retention;
+2. RUN derives the key from the run, step and call number, and stores it with an argument fingerprint **before** the first dispatch;
+3. a replay uses the identical key and arguments, within the target's retention;
+4. the target guarantees: same key and body gives the original result and one effect; concurrent duplicates give one effect; same key with a different body is rejected, which RUN treats as a definitive rejection;
+5. conformance tests against a test service prove all of item 4;
+6. direct I/O by trusted Python code is never covered.
+
+## 12. Worked example: a write, lost contact, two resume requests
+
+Workflow: `lookup` (read), `record` (a specialist whose tool writes to a test service), `summarise`.
+
+1. `POST .../execute` creates execution **E1**; the run ID is E1.
+2. `lookup`: child **C1** created, started, completed. One transaction stores C1 `completed`, delegation 1 `succeeded` and the checkpoint.
+3. `record`: child **C2** created and started. Its tool call is announced `in_flight`. The service applies the write. **The process is killed** before the answer is handled.
+4. Restart. Until E1's deadline plus grace (default 30 s + 300 s) has passed, E1 still reads `running` and resume answers `RESUME_NOT_READY`. Resume does not reconcile by itself.
+5. After that, the startup pass or `reconcile-executions` records: tool call `outcome_unknown`, `dispatched = true`; C2 `interrupted`; delegation 2 `outcome_unknown`; E1 `interrupted`; run `blocked`; checkpoint payloads cleared.
+6. Callers A and B both send `POST /api/v1/executions/E1/resume`. **Both get 409 `RESUME_BLOCKED`.** No execution is created, nothing runs, and the service still has exactly one write.
+
+```json
+{"error": {"code": "RESUME_BLOCKED", "message": "The run cannot be resumed safely.",
+  "correlation_id": "...",
+  "details": [{"loc": ["steps", "record"], "msg": "The step started and has no confirmed success.",
+               "type": "outcome_unknown"}]}}
+```
+
+The operator opens `GET /api/v1/executions/E1` (provisional fields):
+
+```json
+{"execution_id": "E1", "status": "interrupted", "run": {"run_id": "E1", "state": "blocked"},
+ "delegations": [
+   {"sequence": 1, "step": "lookup", "outcome": "succeeded", "dispatched": true, "child_execution_id": "C1"},
+   {"sequence": 2, "step": "record", "outcome": "outcome_unknown", "dispatched": true, "child_execution_id": "C2"}]}
+```
+
+`GET /api/v1/executions/C2` shows the tool call, `outcome_unknown`. If only the connection dropped while the process stayed alive, the same result is reached at once: C2 fails with `TOOL_OUTCOME_UNKNOWN`, delegation 2 is `outcome_unknown` and the run is `blocked`.
+
+**Contrast: the kill happens after step 2 and before `record` started.** Reconciliation leaves the run `suspended` (a created but unstarted C2 is closed as `not_dispatched`). A and B resume together: A wins the claim, creates **E2**, reuses `lookup`, runs `record` once and `summarise` once. B gets 409 `RESUME_IN_PROGRESS` with `X-Execution-ID: E2`. A later request gets `RUN_ALREADY_COMPLETED`.
+
+## 13. API and settings (provisional)
+
+- Execution responses gain `parent {execution_id, sequence, depth}`, `delegations[]` and `run {run_id, state, resumed_from}`; all additive and `null` for standalone runs. `GET /api/v1/executions` gains `parent_execution_id`.
+- `POST /api/v1/executions/{id}/resume`; optional `Idempotency-Key` on execute (section 11.1).
+- Errors keep the existing envelope `{"error": {code, message, correlation_id, details}}`. It has no execution ID field; find a failed run by listing executions for the agent and matching `correlation_id`.
+- New codes: `ORCHESTRATION_UNAVAILABLE`, `AGENT_DISABLED`, `DELEGATE_NOT_PERMITTED` (403), `DELEGATE_NOT_EXECUTABLE`, `DELEGATE_DISABLED`, `DELEGATE_INPUT_INVALID` (422), `DELEGATION_LIMIT_EXCEEDED`, `IDEMPOTENCY_KEY_REUSED` (409), `RESUME_NOT_READY`, `RESUME_IN_PROGRESS`, `RESUME_BLOCKED`, `RUN_ALREADY_COMPLETED`, `RUN_NOT_RESUMABLE`.
+- Settings: `RUN_AGENTIC_DISABLED_AGENTS`, `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH`, `_MAX_DELEGATIONS`, `_MAX_PARALLEL_BRANCHES`, `_MAX_COST_PER_RUN_USD`, `_CHECKPOINT_RETENTION_SECONDS`, `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS`. Only `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (1-10, default 3) exists today.
+
+## 14. Persistence
+
+Revision `0003` already allows the three roles, an additional `delegates` key in `agent_versions.config`, and child runs as ordinary execution rows with their own attempts and tool calls. It cannot list refused delegations, find a child's parent, or close them atomically on reconciliation.
+
+- **`0004` (Phase 4):** `agent_delegations` (primary key parent execution and sequence; run ID, step path, mode, target key, version and version ID, unique nullable child execution ID, depth, state `created`/`started`/`resolved`, outcome, safe code, timestamps, `retry_of`; no payload column; a trigger allows only forward transitions) and `run_budget_reservations`.
+- **`0005` (Phase 6):** `workflow_runs` (state, owner execution, fencing number, expiry), `workflow_checkpoints`, `execution_requests` (idempotency).
+
+`agent_executions` does not change. Upgrades are additive; downgrades are destructive and guarded as in `0001`-`0003`. Migrations remain explicit commands.
+
+**Rolling back the application to v0.5.0 is not safe once a supervisor configuration is stored, even though Alembic is still at `0003`.** Phase 1 writes `config_schema_version` 3 for a configuration with delegates, and v0.5.0 accepts at most 2. In v0.5.0 the agent still appears in the agent list, but every operation that loads its versions (read, edit, publish, execute) fails with a persistence error. The revision number does not show this, so it cannot be used to judge compatibility. Published versions are immutable and RUN offers no in-place conversion: stay on the newer release, or restore a backup taken before the first supervisor was stored. Configurations without delegates are unaffected.
+
+## 15. Phases
+
+| Ph | Deliverable | Stopping point |
+|---|---|---|
+| 0 | This specification, ADRs 0020-0022, offline LangGraph spike, documentation corrections | review |
+| 1 | Roles, `delegates` pins, `workflow` configuration validation, publication checks | supervisors can be published, not executed |
+| 2 | `AgentDelegator`, sequential `workflow`, `HandlerRequest.agents`, disablement, limits, memory records and API | the user story in Swagger, memory mode |
+| 3 | Conditions, parallel, nesting, handoff, router enum, fake `choose` | execution shapes complete in memory |
+| 4 | Revision `0004`, PostgreSQL delegations and reservations, tree reconciliation, process-kill tests | durable execution tree |
+| 5 | Pre-dispatch retries, compensation | failure handling |
+| 6 | Revision `0005`, checkpoint and resume, request deduplication | roadmap acceptance coverable |
+| 7 | Demo script, walkthrough, acceptance review, version `0.6.0` | awaiting release approval |
+
+Until Phase 2 every supervisor execution is refused, and until Phase 4 it stays refused in PostgreSQL mode (`ORCHESTRATION_UNAVAILABLE`). Every phase: full suite and Ruff, coverage at least 90%, offline providers and loopback services only, M5 demonstration still passing, `run_agentic_db` untouched.
+
+### 15.1 Phase 1 acceptance criteria
+
+1. `supervisor` and `specialist` agents can be registered; `GET /api/v1/runtimes` lists `workflow`.
+2. The role, runtime and `delegates` rules of section 3.1 are enforced with 422 errors naming locations only.
+3. Drafts check shape only. Publication rejects an unknown, draft, archived or `standalone` pin, a duplicate key, the agent's own key anywhere in the pin graph, excess depth, an unpinned step target and a forward or unknown pointer; a valid supervisor publishes.
+4. `config_schema_version` is 3 only with delegates; a v0.5.0-shaped configuration is stored byte-identically.
+5. Executing a supervisor is refused with `ORCHESTRATION_UNAVAILABLE` and no execution record. Specialists and standalone agents execute as before.
+6. The new `AgentRepository.find_version` passes the contract suite in memory and on `run_agentic_test`.
+7. No migration; `/api/v1/agents/mock/execute` unchanged; the OpenAPI difference is additive; full suite and Ruff pass with coverage at least 90%; `uv.lock` unchanged.
+
+**Met.** Evidence: `test_orchestration_domain.py`, `test_delegate_pins.py`, `test_supervisors_api.py`, `test_supervisor_execution_boundary.py`, `test_v050_config_compatibility.py`, the three `find_version` cases of the repository contract, `test_pg_supervisors.py` and `test_openapi_compatibility.py`.
+
+OpenAPI changes against v0.5.0, all schemas, no operation: new `DelegatePinModel`; optional `delegates` on `AgentConfigRequest` and `AgentConfigResponse`; reworded descriptions of `AgentRole` and `RegisterAgentRequest.role`. Behaviour changes without a schema change: `GET /runtimes` lists `workflow` and three roles; registering `supervisor` or `specialist` is no longer `UNSUPPORTED_ROLE`.
+
+## 16. Walkthrough
+
+### 16.1 Phase 1: pin, refuse, publish (works now)
+
+Memory mode: no database, and the data is gone when you stop the server.
+
+```powershell
+cd D:\RadiQ\AI-Framework\run-agentic-core
+$env:RUN_AGENTIC_REPOSITORY_BACKEND = "memory"
+py -3.12 -m uv run --frozen --all-extras python -m run_agentic serve --host 127.0.0.1 --port 8000
+```
+
+Open <http://127.0.0.1:8000/docs>. From each register response copy `agent.id` and `version.revision`.
+
+**A. The specialist.** `POST /api/v1/agents`, keep its ID as SPEC:
+
+```json
+{"key": "datapoint-lookup", "runtime_type": "mock", "role": "specialist",
+ "config": {"display_name": "DataPoint lookup (synthetic)",
+  "input_schema": {"type": "object", "properties": {"metric": {"type": "string", "maxLength": 40}},
+                   "required": ["metric"], "additionalProperties": false},
+  "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
+  "runtime_config": {}}}
+```
+
+`POST /api/v1/agents/{SPEC}/versions/1/publish` with `{"expected_revision": 1}` gives 200.
+
+**B. A supervisor draft that pins a version which does not exist.** `POST /api/v1/agents`, keep its ID as SUP (201: drafts may hold unresolved pins):
+
+```json
+{"key": "qsuite-supervisor", "runtime_type": "workflow", "role": "supervisor",
+ "config": {"display_name": "Qsuite supervisor (synthetic)",
+  "input_schema": {"type": "object", "properties": {"metric": {"type": "string", "maxLength": 200}},
+                   "required": ["metric"], "additionalProperties": false},
+  "output_schema": {"type": "object", "properties": {"answer": {"type": "object"}}, "required": ["answer"]},
+  "delegates": [{"key": "datapoint-lookup", "version": 2}],
+  "runtime_config": {"steps": [{"id": "lookup", "delegate": "datapoint-lookup",
+                                "input": {"metric": "/input/metric"}}],
+                     "output": {"answer": "/steps/lookup/output/echo"}}}}
+```
+
+**C. Refused publication.** `POST /api/v1/agents/{SUP}/versions/1/publish` with `{"expected_revision": 1}` gives 422:
+
+```json
+{"error": {"code": "INVALID_AGENT_CONFIGURATION", "message": "The agent configuration is invalid.",
+  "correlation_id": "<generated>",
+  "details": [{"loc": ["delegates", 0, "version"], "msg": "The agent has no such version.", "type": "not_found"}]}}
+```
+
+**D. Fix the pin.** `PUT /api/v1/agents/{SUP}/versions/1` with `{"expected_revision": 1, "config": <the config of B with "version": 1>}` gives 200 and `revision` 2. Then publish with `{"expected_revision": 2}`: 200, `config_schema_version` 3.
+
+**E. Execution refusal.** `POST /api/v1/agents/{SUP}/execute` with `{"input": {"metric": "defect_rate"}}` gives 503:
+
+```json
+{"error": {"code": "ORCHESTRATION_UNAVAILABLE", "message": "Supervisor execution is not available yet.",
+  "correlation_id": "<generated>"}}
+```
+
+`GET /api/v1/executions?agent_id={SUP}` shows `total: 0`.
+
+### 16.2 Phase 2: delegation (provisional, does not work yet)
+
+```powershell
+cd D:\RadiQ\AI-Framework\run-agentic-core
+$env:RUN_AGENTIC_REPOSITORY_BACKEND = "memory"
+py -3.12 -m uv run python -m run_agentic serve --host 127.0.0.1 --port 8000
+```
+
+Open <http://127.0.0.1:8000/docs>.
+
+**1.** `POST /api/v1/agents`, then publish version 1 with `{"expected_revision": 1}`:
+
+```json
+{"key": "datapoint-lookup", "runtime_type": "mock", "role": "specialist",
+ "config": {"display_name": "DataPoint lookup (synthetic)",
+  "input_schema": {"type": "object", "properties": {"metric": {"type": "string", "maxLength": 40}},
+                   "required": ["metric"], "additionalProperties": false},
+  "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
+  "runtime_config": {}}}
+```
+
+**2.** The same two calls for the supervisor:
+
+```json
+{"key": "qsuite-supervisor", "runtime_type": "workflow", "role": "supervisor",
+ "config": {"display_name": "Qsuite supervisor (synthetic)",
+  "input_schema": {"type": "object", "properties": {"metric": {"type": "string", "maxLength": 200}},
+                   "required": ["metric"], "additionalProperties": false},
+  "output_schema": {"type": "object", "properties": {"answer": {"type": "object"}}, "required": ["answer"]},
+  "delegates": [{"key": "datapoint-lookup", "version": 1}],
+  "runtime_config": {"steps": [{"id": "lookup", "delegate": "datapoint-lookup",
+                                "input": {"metric": "/input/metric"}}],
+                     "output": {"answer": "/steps/lookup/output/echo"}}}}
+```
+
+**3. Success:** `POST /api/v1/agents/{supervisor}/execute` with `{"input": {"metric": "defect_rate"}}` gives 200, `output.answer.metric = "defect_rate"` and one `succeeded` delegation with a child execution ID.
+
+**4. Refusal:** execute again with a 60-character `metric`. The supervisor accepts it; the specialist does not. HTTP 422:
+
+```json
+{"error": {"code": "DELEGATE_INPUT_INVALID", "message": "The delegate input does not satisfy its input schema.",
+  "correlation_id": "<generated>", "details": [{"loc": ["metric"], "msg": "String is too long.", "type": "maxLength"}]}}
+```
+
+**5. History:** `GET /api/v1/executions?agent_id={supervisor}` shows one `completed` and one `failed` run; the failed one has the `correlation_id` from step 4. Open each by ID: the first lists the child (open it to see `parent`), the second lists a `not_dispatched` delegation with no child.

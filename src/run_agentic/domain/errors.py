@@ -63,6 +63,13 @@ class UnsupportedRoleError(RunAgenticError):
     default_message = "The agent role is not supported."
 
 
+class OrchestrationUnavailableError(RunAgenticError):
+    """Supervisors can be registered and published, but not yet executed (specification 006)."""
+
+    code = "ORCHESTRATION_UNAVAILABLE"
+    default_message = "Supervisor execution is not available yet."
+
+
 class HandlerNotRegisteredError(RunAgenticError):
     code = "HANDLER_NOT_REGISTERED"
     default_message = "The Python handler is not registered."

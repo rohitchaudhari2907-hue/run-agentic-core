@@ -6,7 +6,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from run_agentic.domain.agent_registry import MAX_TOOL_PINS, AgentLifecycleStatus, AgentRole
+from run_agentic.domain.agent_registry import (
+    MAX_DELEGATE_PINS,
+    MAX_TOOL_PINS,
+    AgentLifecycleStatus,
+    AgentRole,
+)
 from run_agentic.domain.agents import ExecutionStatus
 from run_agentic.domain.tools import InvocationOutcome, ToolKind
 
@@ -32,6 +37,13 @@ class ToolPinModel(_Strict):
     version: int = Field(examples=[1])
 
 
+class DelegatePinModel(_Strict):
+    """An exact agent version a supervisor may delegate to. There is no ``latest``."""
+
+    key: str = Field(examples=["datapoint-lookup"])
+    version: int = Field(examples=[1])
+
+
 class AgentConfigRequest(_Strict):
     display_name: str = Field(min_length=1, max_length=100, examples=["Echo agent"])
     description: str = Field(default="", max_length=1000)
@@ -51,6 +63,14 @@ class AgentConfigRequest(_Strict):
             "one per key. Eligibility is checked at publication."
         ),
     )
+    delegates: list[DelegatePinModel] = Field(
+        default_factory=list,
+        max_length=MAX_DELEGATE_PINS,
+        description=(
+            "Supervisors only: exact published specialist or supervisor versions it may delegate "
+            "to, at most one per key. Eligibility is checked at publication."
+        ),
+    )
 
 
 class RegisterAgentRequest(_Strict):
@@ -60,7 +80,10 @@ class RegisterAgentRequest(_Strict):
         examples=["echo-agent"],
     )
     runtime_type: str = Field(examples=["python"], description="One of GET /runtimes.")
-    role: AgentRole = Field(default=AgentRole.STANDALONE, description="Only 'standalone' in M2.")
+    role: AgentRole = Field(
+        default=AgentRole.STANDALONE,
+        description="A 'supervisor' needs delegates and the 'workflow' or 'python' runtime.",
+    )
     config: AgentConfigRequest
 
 
@@ -108,6 +131,7 @@ class AgentConfigResponse(BaseModel):
     runtime_config: dict[str, Any]
     execution: ExecutionConfigResponse
     tools: list[ToolPinModel] = Field(default_factory=list)
+    delegates: list[DelegatePinModel] = Field(default_factory=list)
 
 
 class VersionResponse(BaseModel):

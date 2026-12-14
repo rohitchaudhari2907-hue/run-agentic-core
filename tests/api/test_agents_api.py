@@ -106,8 +106,8 @@ def test_duplicate_key_conflict(api: TestClient) -> None:
     ("mutate", "code"),
     [
         (lambda b: b.update(runtime_type="openai"), "UNSUPPORTED_RUNTIME"),
-        (lambda b: b.update(role="supervisor"), "UNSUPPORTED_ROLE"),
-        (lambda b: b.update(role="specialist"), "UNSUPPORTED_ROLE"),
+        (lambda b: b.update(role="supervisor"), "INVALID_AGENT_CONFIGURATION"),  # no delegates
+        (lambda b: b.update(role="manager"), "VALIDATION_ERROR"),
         (
             lambda b: b["config"]["runtime_config"].update(handler="missing"),
             "HANDLER_NOT_REGISTERED",
@@ -457,10 +457,11 @@ def test_draft_only_agent_not_executable(api: TestClient) -> None:
 def test_runtime_discovery(api: TestClient) -> None:
     data = api.get(f"{BASE}/runtimes").json()
     by_type = {item["type"]: item for item in data["items"]}
-    assert set(by_type) == {"mock", "python", "llm"}
+    assert set(by_type) == {"mock", "python", "llm", "workflow"}
+    assert by_type["workflow"]["runtime_config_schema"]["required"] == ["steps", "output"]
     assert "echo" in by_type["python"]["details"]["handlers"]
     assert by_type["python"]["runtime_config_schema"]["required"] == ["handler"]
-    assert data["supported_roles"] == ["standalone"]
+    assert data["supported_roles"] == ["specialist", "standalone", "supervisor"]
 
 
 def test_m1_endpoints_unchanged(api: TestClient) -> None:

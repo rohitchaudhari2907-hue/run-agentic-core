@@ -63,13 +63,16 @@ RUNTIME_TYPE_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 CONFIG_SCHEMA_VERSION: Final = 1
 TOOLS_CONFIG_SCHEMA_VERSION: Final = 2
 """Written only when a configuration pins tools, so others stay readable by v0.4.0."""
+DELEGATES_CONFIG_SCHEMA_VERSION: Final = 3
+"""Written only when a configuration pins delegates, so others stay readable by v0.5.0."""
 MAX_TOOL_PINS: Final = 16
+MAX_DELEGATE_PINS: Final = 16
 MAX_DISPLAY_NAME_LENGTH: Final = 100
 MAX_DESCRIPTION_LENGTH: Final = 1000
 
 
 class AgentRole(StrEnum):
-    """Orchestration role. Only STANDALONE is supported until orchestration (M6)."""
+    """Orchestration role. A supervisor delegates to specialists or other supervisors."""
 
     STANDALONE = "standalone"
     SUPERVISOR = "supervisor"
@@ -113,6 +116,35 @@ def _checked_pins(value: Sequence[ToolRef]) -> tuple[ToolRef, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class AgentRef:
+    """An exact pin of a delegate agent version (ADR-0021). There is no ``latest``."""
+
+    key: str
+    version: int
+
+
+def _checked_delegates(value: Sequence[AgentRef]) -> tuple[AgentRef, ...]:
+    """Shape only: whether a pin resolves is decided at publication."""
+    pins = tuple(value)
+    if len(pins) > MAX_DELEGATE_PINS:
+        raise _config_error(("delegates",), f"At most {MAX_DELEGATE_PINS} delegates.", "limit")
+    seen: set[str] = set()
+    for index, pin in enumerate(pins):
+        if not isinstance(pin.key, str) or not AGENT_KEY_PATTERN.fullmatch(pin.key):
+            raise _config_error(("delegates", index, "key"), "Not an agent key.", "pattern")
+        number = pin.version
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            loc = ("delegates", index, "version")
+            raise _config_error(loc, "Must be 1 or more.", "value_error")
+        if pin.key in seen:
+            raise _config_error(
+                ("delegates", index, "key"), "An agent may be pinned only once.", "duplicate"
+            )
+        seen.add(pin.key)
+    return pins
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionConfig:
     """Execution settings that are actually enforced. Only the timeout exists in M2."""
 
@@ -147,6 +179,8 @@ class AgentConfig:
     config_schema_version: int = CONFIG_SCHEMA_VERSION
     tools: tuple[ToolRef, ...] = ()
     """Exact tool versions the agent may call (ADR-0018); at most one per key."""
+    delegates: tuple[AgentRef, ...] = ()
+    """Exact agent versions a supervisor may delegate to (ADR-0021); at most one per key."""
 
     def __post_init__(self) -> None:
         name = self.display_name.strip() if isinstance(self.display_name, str) else ""
@@ -175,6 +209,9 @@ class AgentConfig:
         object.__setattr__(self, "tools", _checked_pins(self.tools))
         if self.tools:
             object.__setattr__(self, "config_schema_version", TOOLS_CONFIG_SCHEMA_VERSION)
+        object.__setattr__(self, "delegates", _checked_delegates(self.delegates))
+        if self.delegates:
+            object.__setattr__(self, "config_schema_version", DELEGATES_CONFIG_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True, slots=True)

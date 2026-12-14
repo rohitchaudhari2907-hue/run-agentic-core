@@ -1,6 +1,6 @@
 # ADR-0016: LLM runtime, gateway and provider SDK strategy
 
-Status: Accepted (M4; D3 approved after the Phase 1 fidelity evidence)
+Status: Accepted (M4; D3 approved after the Phase 1 fidelity evidence). ADR-0021 replaces the statement that the Agents SDK is kept for M5/M6.
 
 ## Context
 M2 left a factory of runtime providers; M4 needs an LLM-backed runtime without coupling the

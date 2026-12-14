@@ -1,6 +1,6 @@
 # Specification 005 - Prompt and Tool Management (M5)
 
-Status: **implemented; acceptance review complete (section 22).** Phases 0-9 are done. Version `0.5.0` is prepared locally on branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`); it is **not merged or tagged**. Verification is on memory and on the disposable database `run_agentic_test`, with the offline fake model provider and loopback REST and MCP servers only. The summaries in sections 14-21 describe the state when each phase was verified. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003).
+Status: **implemented; acceptance review complete (section 22).** Phases 0-9 are done. Version `0.5.0` was built on branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`), and is released as `v0.5.0` (tag at `034bc04`, merged to `main`). Verification is on memory and on the disposable database `run_agentic_test`, with the offline fake model provider and loopback REST and MCP servers only. The summaries in sections 14-21 describe the state when each phase was verified. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003).
 
 ## 1. Goal and roadmap acceptance
 

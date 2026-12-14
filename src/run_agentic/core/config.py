@@ -145,6 +145,14 @@ class Settings(_SecretSafeSettings):
         description="Worker threads for large schema validations (slots held until work ends).",
     )
 
+    # --- M6 orchestration -------------------------------------------------------------------
+    orchestration_max_depth: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="Delegation levels a supervisor may have when it is published.",
+    )
+
     # --- M3 persistence ---------------------------------------------------------------------
     repository_backend: Literal["memory", "postgresql"] = Field(
         default="memory",

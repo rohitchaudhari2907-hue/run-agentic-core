@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.agent_registry import AgentRegistryService
+from run_agentic.application.delegate_pins import DelegatePinService
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.execution_history import (
     ExecutionHistoryService,
@@ -62,6 +63,7 @@ from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
 from run_agentic.infrastructure.runtimes.llm import LlmRuntimeProvider
 from run_agentic.infrastructure.runtimes.mock_json import MockJsonRuntimeProvider
 from run_agentic.infrastructure.runtimes.python_handler import PythonHandlerRuntimeProvider
+from run_agentic.infrastructure.runtimes.workflow import WorkflowRuntimeProvider
 from run_agentic.infrastructure.tool_connections_file import (
     ToolConnectionsError,
     load_tool_connections,
@@ -365,6 +367,7 @@ def build_container(
         [
             MockJsonRuntimeProvider(),
             PythonHandlerRuntimeProvider(handler_registry),
+            WorkflowRuntimeProvider(),
             LlmRuntimeProvider(
                 gateway,
                 PromptPinService(
@@ -380,6 +383,7 @@ def build_container(
         validator,
         max_timeout_seconds=settings.execution_timeout_seconds,
         tool_pins=ToolPinService(persistence.tools),
+        delegate_pins=DelegatePinService(repository, max_depth=settings.orchestration_max_depth),
     )
     validation_executor = ValidationExecutor(settings.max_concurrent_validations)
     payload_limits = PayloadLimits(

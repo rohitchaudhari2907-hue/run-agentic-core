@@ -41,7 +41,7 @@ from run_agentic.application.ports import (
 from run_agentic.application.schema_cache import CompiledSchemaCache, SchemaKind
 from run_agentic.application.tool_invoker import ToolInvokerFactory
 from run_agentic.application.validation_executor import ValidationExecutor
-from run_agentic.domain.agent_registry import Agent, AgentVersion, utc_now
+from run_agentic.domain.agent_registry import Agent, AgentRole, AgentVersion, utc_now
 from run_agentic.domain.agents import AgentInput, ExecutionContext, TokenUsage
 from run_agentic.domain.errors import (
     AgentExecutionError,
@@ -49,6 +49,7 @@ from run_agentic.domain.errors import (
     AgentOutputInvalidError,
     AgentTimeoutError,
     ErrorIssue,
+    OrchestrationUnavailableError,
     PayloadTooLargeError,
     PersistenceUnavailableError,
     RunAgenticError,
@@ -141,6 +142,9 @@ class ExecuteRegisteredAgentUseCase:
         started = time.monotonic()
         resolved = await self._repository.resolve_executable(agent_id, requested_version)
         agent, version = resolved.agent, resolved.version
+        if agent.role is AgentRole.SUPERVISOR:
+            # M6 Phase 1: refused before any record, runtime or side effect.
+            raise OrchestrationUnavailableError
 
         timeout = self._default_timeout
         if version.config.execution.timeout_seconds is not None:
