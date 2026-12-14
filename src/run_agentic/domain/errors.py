@@ -350,7 +350,7 @@ class PromptPinUnresolvableError(RunAgenticError):
 
 
 class PromptRegistryUnavailableError(PersistenceUnavailableError):
-    """The selected storage backend has no prompt storage yet (PostgreSQL before revision 0003)."""
+    """The application was built without prompt storage (a host's own persistence bundle)."""
 
     code = "PROMPT_REGISTRY_UNAVAILABLE"
     default_message = "The prompt registry is not available with the selected storage backend yet."
@@ -390,7 +390,7 @@ class InvalidToolConfigurationError(RunAgenticError):
 
 
 class ToolRegistryUnavailableError(PersistenceUnavailableError):
-    """The selected storage backend has no tool storage yet (PostgreSQL before revision 0003)."""
+    """The application was built without tool storage (a host's own persistence bundle)."""
 
     code = "TOOL_REGISTRY_UNAVAILABLE"
     default_message = "The tool registry is not available with the selected storage backend yet."

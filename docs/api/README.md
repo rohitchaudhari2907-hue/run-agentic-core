@@ -46,11 +46,11 @@ For `runtime_type: "llm"` agents `POST /agents/{id}/execute` adds `model`, `atte
 
 New error codes (specification 004, section 3): `LLM_REFUSED` and `LLM_CONTENT_FILTERED` (422), `LLM_INPUT_TOO_LARGE` and `LLM_BUDGET_EXCEEDED` (422), `LLM_ROUTE_NOT_ALLOWED` (409), `LLM_OUTPUT_INCOMPLETE`, `LLM_REQUEST_REJECTED` and `LLM_OUTCOME_UNKNOWN` (502), `LLM_PROVIDER_AUTH_FAILED`, `LLM_PROVIDER_NOT_CONFIGURED`, `LLM_RATE_LIMITED` (with `Retry-After`), `LLM_QUOTA_EXHAUSTED` and `LLM_PROVIDER_UNAVAILABLE` (503).
 
-Readiness (`GET /health/ready`) reports `schema: schema_incompatible` for any revision other than `0002`; an M3 database must be migrated explicitly first.
+Readiness (`GET /health/ready`) reports `schema: schema_incompatible` for any revision other than `0003`; an older database must be migrated explicitly first.
 
 ## Prompt Registry (M5 Phase 1)
 
-Additive: the prompt endpoints are the only new operations; every v0.4.0 operation and schema is unchanged (`tests/api/test_openapi_compatibility.py` compares them with a baseline generated from the released code). Prompts follow the agent lifecycle (draft, published, archived; optimistic `expected_revision`; one draft at a time; published versions immutable). Storage is **in memory** (lost on restart, per application instance); with the PostgreSQL backend the endpoints answer `503 PROMPT_REGISTRY_UNAVAILABLE` until revision `0003` (M5 Phase 8).
+Additive: the prompt endpoints are the only new operations; every v0.4.0 operation and schema is unchanged (`tests/api/test_openapi_compatibility.py` compares them with a baseline generated from the released code). Prompts follow the agent lifecycle (draft, published, archived; optimistic `expected_revision`; one draft at a time; published versions immutable). Storage follows `RUN_AGENTIC_REPOSITORY_BACKEND`: in memory (lost on restart, per application instance) or PostgreSQL revision `0003`.
 
 | Method and path | Purpose | Notes |
 |---|---|---|
@@ -67,7 +67,7 @@ Template language: `{{name}}` placeholders for declared variables (string, integ
 
 ## Tool Registry (M5 Phase 4)
 
-Additive: eleven management operations. **No operation runs a tool**; only an agent execution does (below). Lifecycle, `expected_revision` rules and listing semantics are those of prompts and agents. Storage is **in memory**; with the PostgreSQL backend every tool endpoint except `kinds` answers `503 TOOL_REGISTRY_UNAVAILABLE`.
+Additive: eleven management operations. **No operation runs a tool**; only an agent execution does (below). Lifecycle, `expected_revision` rules and listing semantics are those of prompts and agents. Storage follows `RUN_AGENTIC_REPOSITORY_BACKEND` (in memory, or PostgreSQL revision `0003`). On PostgreSQL the recorded tool calls of an execution survive a restart and are never replayed.
 
 | Method and path | Purpose | Notes |
 |---|---|---|
@@ -111,3 +111,92 @@ A `python` agent pins exact published tool versions with `config.tools: [{"key",
 The execute response and `GET /api/v1/executions/{id}` report `tool_calls`: `sequence`, `tool_key`, `tool_version`, `kind`, `outcome`, `dispatched`, `error_code`, `duration_ms`, `argument_bytes`, `result_bytes`. Never arguments or results.
 
 A refusal the handler does not catch fails the execution: 403 `TOOL_NOT_PERMITTED` or `TOOL_APPROVAL_REQUIRED`, 409 `TOOL_KIND_DISABLED`, 422 `TOOL_INPUT_INVALID` or `TOOL_LIMIT_EXCEEDED`, 502 `TOOL_OUTPUT_INVALID` or `TOOL_OUTCOME_UNKNOWN`, 503 `TOOL_UNAVAILABLE`, 504 `TOOL_TIMEOUT`. The error body carries `correlation_id` but no execution ID: find the run with `GET /api/v1/executions?agent_id=…&status=failed` and match `correlation_id`.
+
+## M5 walkthrough on PostgreSQL (Windows PowerShell and Swagger)
+
+Uses the demo host, which registers the Python handlers and tool that `python -m run_agentic serve` does not. Storage is the disposable database `run_agentic_test` at revision `0003`, with the test application role from `.env.test`. Running the test suite empties that database.
+
+1. From the repository root, confirm the target is the disposable test database, then migrate it. Both commands read `.env.test` and print only non-secret facts; neither can reach `run_agentic_db`.
+
+   ```powershell
+   .venv\Scripts\python.exe scripts\demo\m3_demo_tools.py identity
+   .venv\Scripts\python.exe scripts\demo\m3_demo_tools.py migrate
+   ```
+
+   Expect `"database": "run_agentic_test", "disposable": true` and `"revision": "0003"`.
+
+2. Start the host and open `http://127.0.0.1:8000/docs` (only one host can use ports 8000, 8801 and 8802):
+
+   ```powershell
+   .venv\Scripts\python.exe scripts\demo\m5_tool_host.py --port 8000 --backend postgresql-test
+   ```
+
+3. `POST /api/v1/prompts`, then `POST /api/v1/prompts/{id}/versions/1/publish` with `{"expected_revision": 1}`. Save the prompt `id`. Keys are unique and nothing is deleted, so change the keys if you repeat the walkthrough.
+
+   ```json
+   {"key": "walk-prompt", "config": {"display_name": "Walk", "system": "Answer in a {{tone}} tone.",
+     "variables": [{"name": "tone", "type": "string", "required": true}]}}
+   ```
+
+4. `POST /api/v1/tools`, then publish version 1. Save the tool `id`.
+
+   ```json
+   {"key": "add-numbers", "kind": "python", "config": {"display_name": "Add", "description": "d",
+     "input_schema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+       "required": ["a", "b"], "additionalProperties": false},
+     "output_schema": {"type": "object", "properties": {"sum": {"type": "number"}}, "required": ["sum"]},
+     "side_effect": "none", "binding": {"handler": "add-numbers"}}}
+   ```
+
+   ```json
+   {"key": "order-lookup", "kind": "rest", "config": {"display_name": "Order lookup", "description": "d",
+     "input_schema": {"type": "object", "properties": {"order_id": {"type": "string"}},
+       "required": ["order_id"], "additionalProperties": false},
+     "output_schema": {"type": "object"}, "side_effect": "read", "timeout_seconds": 2,
+     "binding": {"connection": "orders-test", "method": "GET", "path": "/orders/{order_id}"}}}
+   ```
+
+5. `POST /api/v1/agents` for each of these, then publish version 1. Save the four agent `id`s.
+
+   ```json
+   {"key": "walk-prompt-agent", "runtime_type": "llm", "config": {"display_name": "Prompt agent",
+     "input_schema": {"type": "object"}, "output_schema": {"type": "object"},
+     "runtime_config": {"llm_config_version": 1, "model": {"provider": "fake", "name": "echo-prompt"},
+       "generation": {"max_output_tokens": 100},
+       "prompt": {"key": "walk-prompt", "version": 1, "variables": {"tone": "calm"}}}}}
+   ```
+
+   ```json
+   {"key": "walk-sum-agent", "runtime_type": "python", "config": {"display_name": "Sum agent",
+     "input_schema": {"type": "object"}, "output_schema": {"type": "object"},
+     "runtime_config": {"handler": "sum-with-tool"}, "tools": [{"key": "add-numbers", "version": 1}]}}
+   ```
+
+   ```json
+   {"key": "walk-order-agent", "runtime_type": "python", "config": {"display_name": "Order agent",
+     "input_schema": {"type": "object"}, "output_schema": {"type": "object"},
+     "runtime_config": {"handler": "lookup-order"}, "tools": [{"key": "order-lookup", "version": 1}]}}
+   ```
+
+   ```json
+   {"key": "walk-unpinned-agent", "runtime_type": "python", "config": {"display_name": "Unpinned agent",
+     "input_schema": {"type": "object"}, "output_schema": {"type": "object"},
+     "runtime_config": {"handler": "sum-with-tool"}}}
+   ```
+
+6. `POST /api/v1/agents/{id}/execute` for each:
+
+   | Agent | Body | Expect |
+   |---|---|---|
+   | prompt | `{"input": {"question": "Where is my order?"}}` | 200; the output contains `calm` |
+   | sum | `{"input": {"a": 2, "b": 3}}` | 200, `{"sum": 5}` |
+   | unpinned | `{"input": {"a": 1, "b": 1}}` | 403 `TOOL_NOT_PERMITTED` |
+   | order | `{"input": {"order_id": "slow"}}` | 502 `TOOL_OUTCOME_UNKNOWN` |
+
+   `GET /demo/counters` shows `add_numbers_calls: 1` and `orders_requests: 1`. `GET /api/v1/executions` lists the runs; save the four `execution_id`s and note each `tool_calls` entry.
+
+7. Stop the host with Ctrl+C in its window. Start it again with the command of step 2.
+
+8. **Before executing anything**, read by saved ID: `GET /api/v1/prompts/{id}`, `GET /api/v1/tools/{id}`, `GET /api/v1/agents/{id}/versions/1`, `GET /api/v1/executions/{execution_id}`. They are unchanged: the sum run has one `succeeded` call, the unpinned run one `not_dispatched` call with `tool_version: null`, the order run one `outcome_unknown` call with `dispatched: true`. `GET /demo/counters` shows zero for `add_numbers_calls` and `orders_requests`: nothing was replayed.
+
+9. Execute the sum agent again with `{"input": {"a": 4, "b": 5}}`: 200, `{"sum": 9}`, and `add_numbers_calls: 1`.

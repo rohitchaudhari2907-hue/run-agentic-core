@@ -80,7 +80,7 @@ def test_a_missing_disposable_marker_blocks_the_downgrade_and_keeps_head(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "base")
-        assert revisions(owner_connection) == ["0002"]
+        assert revisions(owner_connection) == ["0003"]
         assert {
             "agents",
             "agent_versions",
@@ -116,12 +116,17 @@ def test_downgrade_to_base_then_upgrade_to_head(
         app.execute(text("SELECT 1 FROM run_core.alembic_version"))
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0002"]
+    assert revisions(owner_connection) == ["0003"]
     assert relations(owner_connection) == {
         "agents",
         "agent_versions",
         "agent_executions",
         "agent_execution_attempts",
+        "prompts",
+        "prompt_versions",
+        "tools",
+        "tool_versions",
+        "tool_invocations",
         "alembic_version",
     }
     assert functions(owner_connection) == {
@@ -129,12 +134,17 @@ def test_downgrade_to_base_then_upgrade_to_head(
         "guard_agent_versions_update",
         "guard_agent_executions_update",
         "guard_agent_execution_attempts_update",
+        "guard_prompts_update",
+        "guard_prompt_versions_update",
+        "guard_tools_update",
+        "guard_tool_versions_update",
+        "guard_tool_invocations_update",
     }
     command.check(alembic_cfg)  # the re-created schema matches the models again
     with app_engine.connect() as app:
         assert (
             app.execute(text("SELECT version_num FROM run_core.alembic_version")).scalar_one()
-            == "0002"
+            == "0003"
         )
         for table in ("agents", "agent_versions", "agent_executions", "agent_execution_attempts"):
             assert app.execute(
@@ -145,7 +155,7 @@ def test_downgrade_to_base_then_upgrade_to_head(
 def test_upgrade_is_idempotent_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     command.upgrade(alembic_cfg, "head")
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0002"]
+    assert revisions(owner_connection) == ["0003"]
 
 
 def test_a_fresh_config_object_reaches_the_same_head(target: MigrationTarget) -> None:
@@ -155,4 +165,4 @@ def test_a_fresh_config_object_reaches_the_same_head(target: MigrationTarget) ->
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     """Last in this module: leave the disposable database at head, verified."""
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0002"]
+    assert revisions(owner_connection) == ["0003"]

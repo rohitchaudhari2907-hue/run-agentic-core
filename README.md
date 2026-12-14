@@ -51,9 +51,9 @@ The server binds to localhost only. Then open:
 | `RUN_AGENTIC_REPOSITORY_BACKEND` | Behaviour |
 |---|---|
 | `memory` (default) | No database and no credentials. Agents and execution history live in the process and are **lost on restart**; run exactly one worker. Rejected when `RUN_AGENTIC_ENVIRONMENT=production`. |
-| `postgresql` | Agents, versions and execution history are stored in PostgreSQL 17 (schema `run_core`). Requires the `RUN_AGENTIC_DATABASE_*` settings for the **application role** and a database migrated to revision `0002`. |
+| `postgresql` | Agents, prompts, tools and execution history (with tool calls) are stored in PostgreSQL 17 (schema `run_core`). Requires the `RUN_AGENTIC_DATABASE_*` settings for the **application role** and a database migrated to revision `0003`. |
 
-In PostgreSQL mode the application never falls back to memory and never migrates. At startup it verifies, in order, that the database is reachable with valid credentials, that the runtime role is **not** over-privileged (no superuser, no CREATE on the database or schemas) and that the schema revision is exactly `0002`; only then does it reconcile stale executions and serve. A failure stops the process with one sanitised reason: `DATABASE_UNAVAILABLE`, `DATABASE_AUTH_FAILED`, `DATABASE_SCHEMA_MISSING`, `DATABASE_SCHEMA_INCOMPATIBLE` or `DATABASE_ROLE_TOO_PRIVILEGED`. Create roles and migrate explicitly: [docs/database/setup.md](docs/database/setup.md).
+In PostgreSQL mode the application never falls back to memory and never migrates. At startup it verifies, in order, that the database is reachable with valid credentials, that the runtime role is **not** over-privileged (no superuser, no CREATE on the database or schemas) and that the schema revision is exactly `0003`; only then does it reconcile stale executions and serve. A failure stops the process with one sanitised reason: `DATABASE_UNAVAILABLE`, `DATABASE_AUTH_FAILED`, `DATABASE_SCHEMA_MISSING`, `DATABASE_SCHEMA_INCOMPATIBLE` or `DATABASE_ROLE_TOO_PRIVILEGED`. Create roles and migrate explicitly: [docs/database/setup.md](docs/database/setup.md).
 
 `GET /api/v1/health` is liveness (never touches the database). `GET /api/v1/health/ready` checks the selected backend within `RUN_AGENTIC_READINESS_TIMEOUT_SECONDS` and returns the standard 503 `NOT_READY` envelope when the database is unreachable or the schema is wrong; it recovers on its own when connectivity returns.
 
@@ -155,7 +155,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/agents/<id>/execute -H "Content-Type: 
 curl http://127.0.0.1:8000/api/v1/executions/<execution_id>      # attempts, usage, estimated cost
 ```
 
-With PostgreSQL the database must be at revision `0002` (see `docs/database/operations.md`). A full
+With PostgreSQL the database must be at revision `0003` (see `docs/database/operations.md`). A full
 walk-through (publish, execute, attempts and usage, a permitted fallback, an ambiguous timeout,
 restart and readback) runs offline with `python scripts/demo/m4_demo.py` (disposable test database;
 `--backend memory` needs none). **No live provider call has been made yet**; the adapters are
@@ -163,11 +163,11 @@ verified against mocked transports only (`docs/specifications/004-llm-gateway.md
 
 ### Prompt Registry (M5, Phase 1)
 
-`/api/v1/prompts` registers, versions, publishes and previews prompt templates (`{{variable}}` placeholders, strict single-pass rendering, a size cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`). Prompts are stored **in memory** and lost on restart; with the PostgreSQL backend the prompt endpoints answer 503 until M5 Phase 8 adds revision `0003`. `llm` agents can pin an exact published prompt version via `runtime_config.prompt` (Phase 2), and its `user_template` is rendered from execution input into the user message (Phase 3; live provider behaviour unverified). Contract: [docs/api/README.md](docs/api/README.md); design: [specification 005](docs/specifications/005-prompt-and-tool-management.md).
+`/api/v1/prompts` registers, versions, publishes and previews prompt templates (`{{variable}}` placeholders, strict single-pass rendering, a size cap `RUN_AGENTIC_PROMPTS_MAX_RENDERED_CHARS`). Prompts are stored by the selected backend (in memory, or PostgreSQL revision `0003`). `llm` agents can pin an exact published prompt version via `runtime_config.prompt` (Phase 2), and its `user_template` is rendered from execution input into the user message (Phase 3; live provider behaviour unverified). Contract: [docs/api/README.md](docs/api/README.md); design: [specification 005](docs/specifications/005-prompt-and-tool-management.md).
 
 ### Tools (M5, Phases 4-7)
 
-`/api/v1/tools` registers, versions and publishes tools. Python function tools are supplied by the host with `create_app(python_tools={...})`; REST tools call services the operator names in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (extra `rest`). MCP tools call Streamable HTTP servers named in the same file (extra `mcp`; no stdio). A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names the kind, and storage is in memory. To try it in Swagger (`http://127.0.0.1:8000/docs`) with demo tools, handlers, a local orders service and a local MCP server (needs `uv sync --extra mcp`, or `--all-extras`):
+`/api/v1/tools` registers, versions and publishes tools. Python function tools are supplied by the host with `create_app(python_tools={...})`; REST tools call services the operator names in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (extra `rest`). MCP tools call Streamable HTTP servers named in the same file (extra `mcp`; no stdio). A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names the kind. Tools and their recorded calls are stored by the selected backend; for a restart-surviving walkthrough on the test database see [docs/api/README.md](docs/api/README.md). To try it in Swagger (`http://127.0.0.1:8000/docs`) with demo tools, handlers, a local orders service and a local MCP server (needs `uv sync --extra mcp`, or `--all-extras`):
 
 ```powershell
 .venv\Scripts\python.exe scripts\demo\m5_tool_host.py --port 8000

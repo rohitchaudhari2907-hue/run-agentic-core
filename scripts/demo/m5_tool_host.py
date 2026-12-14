@@ -9,8 +9,14 @@ register the REST and MCP tools through the API. It also starts an orders **test
 are enabled **in this host only**; the server default stays off. It needs the ``mcp`` extra.
 
     .venv\\Scripts\\python.exe scripts\\demo\\m5_tool_host.py --port 8000
+    .venv\\Scripts\\python.exe scripts\\demo\\m5_tool_host.py --backend postgresql-test
 
-Storage is in memory and ``.env`` is not read, so everything is lost when the host stops. The
+``.env`` is never read. Storage is in memory by default, so everything is lost when the host stops.
+With ``--backend postgresql-test`` it is the disposable database ``run_agentic_test`` (already at
+the current revision; this host never migrates), with the test application role from
+``.env.test``, loaded by the same settings class the tests use and never printed. Running the test
+suite empties that database. The development database cannot be selected. The prompt-capable
+offline ``fake`` model provider is enabled; no live provider can be. The
 bearer tokens are ``ORDERS_TEST_TOKEN`` and ``MCP_TEST_TOKEN``; one that is not set is made at
 random for this run and never shown. Three demo-only routes exist outside ``/api/v1``:
 
@@ -28,6 +34,7 @@ import json
 import os
 import secrets
 import sys
+import tempfile
 import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +46,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
-from m5_mcp_server import McpDemoServer  # noqa: E402 - beside this script
+from m5_mcp_server import PORT as MCP_PORT  # noqa: E402 - beside this script
+from m5_mcp_server import McpDemoServer  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from run_agentic.application.python_handlers import HandlerRequest, HandlerResult  # noqa: E402
@@ -62,8 +70,8 @@ class OrdersService(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False  # on Windows, reuse would let two hosts share the port
 
-    def __init__(self, token: str) -> None:
-        super().__init__(("127.0.0.1", ORDERS_PORT), _OrdersHandler)
+    def __init__(self, token: str, port: int = ORDERS_PORT) -> None:
+        super().__init__(("127.0.0.1", port), _OrdersHandler)
         self.token = token
         self.received = 0
         self.release = threading.Event()  # set on shutdown, to end "slow" requests
@@ -165,19 +173,60 @@ def build(settings: Settings, orders: OrdersService, mcp: McpDemoServer) -> Fast
     return app
 
 
+def test_database() -> dict[str, Any]:
+    """Settings for ``run_agentic_test`` only: the loader refuses a name not ending in _test."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    from support.database_settings import IntegrationTestDatabaseSettings
+
+    pg = IntegrationTestDatabaseSettings()  # type: ignore[call-arg]
+    return {
+        "repository_backend": "postgresql",
+        "database_host": pg.host,
+        "database_port": pg.port,
+        "database_name": pg.name,
+        "database_user": pg.app_user,
+        "database_password": pg.app_password.get_secret_value(),
+    }
+
+
+def connections_for(orders_port: int, mcp_port: int) -> Path:
+    """``m5_connections.json`` with other loopback ports (automated tests, a second host)."""
+    document = json.loads(CONNECTIONS_FILE.read_text(encoding="utf-8"))
+    rest, mcp = document["connections"]
+    rest["base_url"] = f"http://127.0.0.1:{orders_port}"
+    mcp["url"] = f"http://127.0.0.1:{mcp_port}/mcp"
+    path = Path(tempfile.mkdtemp(prefix="m5-host-")) / "connections.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--backend", choices=["memory", "postgresql-test"], default="memory")
+    parser.add_argument("--orders-port", type=int, default=ORDERS_PORT)
+    parser.add_argument("--mcp-port", type=int, default=MCP_PORT)
     args = parser.parse_args()
+    connections = CONNECTIONS_FILE
+    if (args.orders_port, args.mcp_port) != (ORDERS_PORT, MCP_PORT):
+        connections = connections_for(args.orders_port, args.mcp_port)
+    storage: dict[str, Any] = {"repository_backend": "memory"}
+    if args.backend == "postgresql-test":
+        storage = test_database()
     settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
-        repository_backend="memory",
         tools_enabled_kinds="python,rest,mcp",
-        tools_connections_file=CONNECTIONS_FILE,
+        tools_connections_file=connections,
+        llm_providers="fake",
+        llm_allowed_models="fake:*",
+        **storage,
     )
+    print(f"storage: {args.backend}; open http://127.0.0.1:{args.port}/docs", flush=True)
     token = os.environ.setdefault("ORDERS_TEST_TOKEN", secrets.token_urlsafe(16))
-    orders = OrdersService(token)
-    mcp = McpDemoServer(os.environ.setdefault("MCP_TEST_TOKEN", secrets.token_urlsafe(16)))
+    orders = OrdersService(token, args.orders_port)
+    mcp = McpDemoServer(
+        os.environ.setdefault("MCP_TEST_TOKEN", secrets.token_urlsafe(16)), args.mcp_port
+    )
     threading.Thread(target=orders.serve_forever, daemon=True).start()
     try:
         uvicorn.run(  # the same selector loop as the launcher (psycopg async needs it on Windows)

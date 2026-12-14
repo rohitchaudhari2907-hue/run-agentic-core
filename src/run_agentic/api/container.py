@@ -84,8 +84,8 @@ class PersistenceBundle:
     aclose: Callable[[], Awaitable[None]] | None = None
     """Releases connections (PostgreSQL); safe to call more than once."""
     prompts: PromptRepository | None = None
-    """M5 prompt storage. ``None`` means the backend has none yet (PostgreSQL until revision
-    0003, Phase 8): the prompt endpoints then answer 503 instead of silently using memory."""
+    """M5 prompt storage. ``None`` (a host's own bundle) means there is none: the prompt
+    endpoints then answer 503 instead of silently using memory."""
     tools: ToolRepository | None = None
     """M5 tool storage, with the same rule as ``prompts``."""
     tool_invocations: ToolInvocationRepository | None = None
@@ -109,7 +109,7 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
 
 
 def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
-    """Both repositories share one ``PostgresDatabase`` (one engine, pool and session factory).
+    """All repositories share one ``PostgresDatabase`` (one engine, pool and session factory).
     Nothing connects until the lifespan's startup check.
 
     The PostgreSQL modules are imported here, not at module level, so that memory mode never
@@ -122,9 +122,15 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
     from run_agentic.infrastructure.postgres.execution_history import (
         PostgresExecutionHistoryRepository,
     )
+    from run_agentic.infrastructure.postgres.prompt_repository import (
+        PostgresPromptRepository,
+    )
     from run_agentic.infrastructure.postgres.startup import (
         PostgresReadinessProbe,
         verify_database_startup,
+    )
+    from run_agentic.infrastructure.postgres.tool_repository import (
+        PostgresToolRepository,
     )
 
     database = PostgresDatabase(postgres_config_from_settings(settings))
@@ -135,12 +141,16 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
     async def verify() -> None:
         await verify_database_startup(database, timeout_seconds=startup_timeout)
 
+    history = PostgresExecutionHistoryRepository(database)
     return PersistenceBundle(
         repository=PostgresAgentRepository(database),
-        history=PostgresExecutionHistoryRepository(database),
+        history=history,
         readiness=PostgresReadinessProbe(database),
         verify_startup=verify,
         aclose=database.aclose,
+        prompts=PostgresPromptRepository(database),
+        tools=PostgresToolRepository(database),
+        tool_invocations=history,  # calls live with their execution, as in memory
     )
 
 

@@ -40,8 +40,8 @@ from run_agentic.domain.prompts import (
 
 
 class PromptPinService:
-    """``repository`` is ``None`` when the storage backend has no prompt storage yet (PostgreSQL
-    before revision 0003): every operation then raises ``PromptRegistryUnavailableError``."""
+    """``repository`` is ``None`` when the storage backend has no prompt storage: every
+    operation then raises ``PromptRegistryUnavailableError``."""
 
     def __init__(
         self,

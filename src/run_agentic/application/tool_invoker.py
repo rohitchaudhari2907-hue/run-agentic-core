@@ -102,7 +102,7 @@ class ToolPolicy:
 class ToolInvokerFactory:
     """App-wide collaborators; :meth:`create` scopes permissions to one execution.
 
-    ``tools`` and ``invocations`` are ``None`` when the storage backend has neither yet: pinned
+    ``tools`` and ``invocations`` are ``None`` when the storage backend has neither: pinned
     calls are then unavailable and unpinned ones are still refused.
     """
 

@@ -22,12 +22,12 @@ _PROPERTIES = {"message": {"type": "string"}}
 
 
 class McpDemoServer:
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, port: int = PORT) -> None:
         self.token = token
         self.counts: Counter[str] = Counter()
         self.changed = False
         self._socket = socket.socket()
-        self._socket.bind(("127.0.0.1", PORT))  # fails here, clearly, if the port is taken
+        self._socket.bind(("127.0.0.1", port))  # fails here, clearly, if the port is taken
         self._socket.listen()
         sdk: Server[Any] = Server("demo", on_list_tools=self._list, on_call_tool=self._call)
         config = uvicorn.Config(

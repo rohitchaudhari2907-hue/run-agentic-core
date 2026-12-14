@@ -146,9 +146,7 @@ class InMemoryExecutionHistory:
         return key if record is not None and record.is_running else None
 
     async def record_call_started(self, record: ToolInvocationRecord) -> bool:
-        if not record.in_flight:
-            msg = "An announcement is in flight."
-            raise ValueError(msg)
+        record.ensure_announcement()
         key = self._running(record.execution_id)
         if key is None:
             return False

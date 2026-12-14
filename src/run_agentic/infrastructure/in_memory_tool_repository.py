@@ -1,7 +1,7 @@
 """In-memory :class:`ToolRepository` adapter.
 
 **Data is lost when the process stops and is not shared between processes or workers.** It is the
-only tool storage until revision 0003 (M5 Phase 8); the PostgreSQL adapter must pass the same
+tool storage of memory mode; the PostgreSQL adapter (revision 0003) passes the same
 contract suite (``tests/contract/tool_repository_contract.py``). Same atomicity and check order
 (not found -> archived -> lifecycle state -> revision conflict) as the tool adapter.
 """

@@ -28,6 +28,11 @@ def test_all_tables_live_in_run_core() -> None:
         "run_core.agent_versions",
         "run_core.agent_executions",
         "run_core.agent_execution_attempts",  # revision 0002
+        "run_core.prompts",  # revision 0003 from here
+        "run_core.prompt_versions",
+        "run_core.tools",
+        "run_core.tool_versions",
+        "run_core.tool_invocations",
     }
 
 
@@ -64,9 +69,18 @@ def test_expected_revision_is_the_migration_head_of_a_linear_history() -> None:
             }:
                 found[node.target.id] = ast.literal_eval(node.value)  # type: ignore[arg-type,union-attr]
         revisions[found["revision"]] = found["down_revision"]
-    assert revisions == {"0001": None, "0002": "0001"}  # one linear chain
+    assert revisions == {"0001": None, "0002": "0001", "0003": "0002"}  # one linear chain
     heads = set(revisions) - {down for down in revisions.values() if down}
     assert heads == {EXPECTED_SCHEMA_REVISION}
+
+
+def test_tool_invocations_have_no_column_for_a_payload_or_an_address() -> None:
+    table = Base.metadata.tables["run_core.tool_invocations"]
+    assert {c.name for c in table.columns} == {
+        "execution_id", "sequence", "tool_key", "tool_version", "tool_version_id", "kind",
+        "side_effect", "state", "outcome", "dispatched", "error_code", "announced_at",
+        "resolved_at", "duration_ms", "argument_bytes", "result_bytes",
+    }  # fmt: skip
 
 
 def test_alembic_configuration_holds_no_connection_details() -> None:

@@ -1,7 +1,7 @@
 """In-memory :class:`PromptRepository` adapter.
 
 **Data is lost when the process stops and is not shared between processes or workers.** It is the
-only prompt storage until revision 0003 (M5 Phase 8); the PostgreSQL adapter must pass the same
+prompt storage of memory mode; the PostgreSQL adapter (revision 0003) passes the same
 contract suite (``tests/contract/prompt_repository_contract.py``). State lives on the instance, so
 every application instance has its own registry (no module-level state).
 

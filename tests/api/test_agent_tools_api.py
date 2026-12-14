@@ -22,7 +22,11 @@ from run_agentic.domain.errors import PersistenceUnavailableError, ToolNotPermit
 from run_agentic.domain.executions import ExecutionRecord, ExecutionRecordStatus
 from run_agentic.domain.json_types import thaw_json
 from run_agentic.domain.lifecycle import utc_now
-from run_agentic.domain.tools import ToolInvocationRecord
+from run_agentic.domain.tools import (
+    SideEffect,
+    ToolInvocationRecord,
+    ToolKind,
+)
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.main import create_app
 
@@ -499,6 +503,9 @@ async def test_reconciliation_closes_a_stale_call_without_replaying_it() -> None
             tool_key="add-numbers",
             announced_at=started_at,
             tool_version=1,
+            tool_version_id=uuid4(),
+            kind=ToolKind.PYTHON,
+            side_effect=SideEffect.NONE,
             dispatched=True,
         )
     )

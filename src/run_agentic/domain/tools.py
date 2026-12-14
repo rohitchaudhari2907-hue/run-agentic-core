@@ -28,6 +28,7 @@ from run_agentic.domain.json_types import (
     JsonObject,
     JsonValue,
     JsonValueError,
+    contains_nul,
     freeze_json_object,
 )
 from run_agentic.domain.lifecycle import (
@@ -111,6 +112,9 @@ class ToolConfig:
                 object.__setattr__(self, field_name, freeze_json_object(getattr(self, field_name)))
             except JsonValueError:
                 add((field_name,), "Must be a JSON object within the size limits.", "invalid")
+                continue
+            if contains_nul(getattr(self, field_name)):
+                add((field_name,), "Must not contain the NUL character (U+0000).", "value_error")
         if isinstance(self.input_schema, Mapping) and self.input_schema.get("type") != "object":
             add(("input_schema", "type"), "Tool arguments are an object.", "invalid")
         timeout = self.timeout_seconds
@@ -480,6 +484,13 @@ class ToolInvocationRecord:
     @property
     def in_flight(self) -> bool:
         return self.outcome is None
+
+    def ensure_announcement(self) -> None:
+        """What may be stored before dispatch: in flight, possibly sent, exact version named."""
+        named = (self.tool_version, self.tool_version_id, self.kind, self.side_effect)
+        if not self.in_flight or not self.dispatched or any(value is None for value in named):
+            msg = "An announcement is in flight, dispatched and names the version it calls."
+            raise ValueError(msg)
 
 
 def close_unresolved_call(record: ToolInvocationRecord, now: datetime) -> ToolInvocationRecord:

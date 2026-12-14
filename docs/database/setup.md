@@ -14,7 +14,7 @@ into the Claude conversation, committed, or stored in a script.** Claude Code ne
 | Runtime login role (the application) | `run_agentic_app` | `run_agentic_test_app` |
 
 Runtime role privileges: `CONNECT`, `USAGE` on schema `run_core`, `SELECT/INSERT/UPDATE` on the
-three business tables (granted per table by migrations), `SELECT` on `alembic_version`. It has **no**
+business tables (granted per table by migrations), `SELECT` on `alembic_version`. It has **no**
 `DELETE`, `TRUNCATE`, `CREATE`, `TEMP`, `REFERENCES`, `TRIGGER`, no role memberships and cannot
 `SET ROLE`. The application refuses to start as a superuser (checked at startup, Phase 6).
 

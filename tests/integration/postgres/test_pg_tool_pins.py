@@ -1,7 +1,7 @@
-"""Tool pins with the PostgreSQL backend before revision 0003 (M5 Phase 5).
+"""Tool pins with the PostgreSQL backend (M5 Phase 8).
 
-Agent configurations keep their pins in the existing JSONB column; there is no tool storage yet,
-so publishing a pin reports that, and tool-free agents behave as before. No schema change.
+Agent configurations keep their pins in the agent's JSONB column; publishing checks them against
+the tools stored by revision 0003. Tool-free agents behave as before.
 """
 
 from collections.abc import Callable
@@ -35,7 +35,7 @@ def body(key: str, tools: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def test_pins_are_stored_and_need_the_registry_to_publish(
+def test_pins_are_stored_and_publishing_checks_the_stored_tool(
     clean_tables: None, pg_settings: IntegrationTestDatabaseSettings
 ) -> None:
     from fastapi.testclient import TestClient
@@ -62,9 +62,9 @@ def test_pins_are_stored_and_need_the_registry_to_publish(
         assert (stored["tools"], stored["config_schema_version"]) == (pins, 2)
         refused = api.post(f"{BASE}/{agent_id}/versions/1/publish", json={"expected_revision": 1})
         assert (refused.status_code, refused.json()["error"]["code"]) == (
-            503,
-            "TOOL_REGISTRY_UNAVAILABLE",
-        )
+            422,
+            "INVALID_AGENT_CONFIGURATION",
+        ), refused.text  # no such tool is stored
 
         plain = api.post(BASE, json=body("pg-plain", []))
         plain_id = plain.json()["agent"]["id"]

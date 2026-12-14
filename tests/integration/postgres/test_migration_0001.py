@@ -24,7 +24,10 @@ from run_agentic.infrastructure.postgres.schema_version import EXPECTED_SCHEMA_R
 
 TABLES = ("agents", "agent_versions", "agent_executions")
 ATTEMPTS = "agent_execution_attempts"  # added by revision 0002
-HEAD = "0002"
+REGISTRY_TABLES = (  # added by revision 0003
+    "prompts", "prompt_versions", "tools", "tool_versions", "tool_invocations",
+)  # fmt: skip
+HEAD = "0003"
 pytestmark = pytest.mark.usefixtures("schema_at_head")
 
 
@@ -50,7 +53,7 @@ def test_head_is_applied_and_recorded_in_run_core(
             text("SELECT tablename FROM pg_tables WHERE schemaname = 'run_core'")
         )
     }
-    assert tables == {*TABLES, ATTEMPTS, "alembic_version"}
+    assert tables == {*TABLES, ATTEMPTS, *REGISTRY_TABLES, "alembic_version"}
 
 
 def test_tables_are_owned_by_the_owner_role_not_the_login_roles(
@@ -148,7 +151,8 @@ def test_every_named_constraint_exists(migrator_engine: Engine) -> None:
     found: dict[str, set[str]] = {}
     for table, name in rows:
         found.setdefault(table, set()).add(name)
-    assert found == EXPECTED_CONSTRAINTS
+    # revision 0003's constraints are listed in test_migration_0003
+    assert {t: n for t, n in found.items() if t not in REGISTRY_TABLES} == EXPECTED_CONSTRAINTS
 
 
 def test_foreign_keys_restrict_deletion(migrator_engine: Engine) -> None:

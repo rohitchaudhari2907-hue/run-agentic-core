@@ -17,7 +17,7 @@ without defensive copies. Lifecycle transitions are pure functions returning new
 
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -35,7 +35,12 @@ from run_agentic.domain.errors import (
     VersionImmutableError,
     VersionNotExecutableError,
 )
-from run_agentic.domain.json_types import JsonObject, JsonValueError, freeze_json_object
+from run_agentic.domain.json_types import (
+    JsonObject,
+    JsonValueError,
+    contains_nul,
+    freeze_json_object,
+)
 
 # The lifecycle and paging primitives moved to ``domain.lifecycle`` (shared with prompts, M5).
 # They are re-exported here so existing imports keep working.
@@ -77,24 +82,12 @@ def _config_error(
     return InvalidAgentConfigurationError(details=[ErrorIssue(loc=loc, msg=msg, type=kind)])
 
 
-def _contains_nul(value: object) -> bool:
-    """True if a string, an object key or any nested string contains U+0000."""
-    if isinstance(value, str):
-        return "\x00" in value
-    if isinstance(value, Mapping):
-        return any(_contains_nul(k) or _contains_nul(v) for k, v in value.items())
-    if isinstance(value, tuple):
-        return any(_contains_nul(v) for v in value)
-    return False
-
-
 def _freeze_field(name: str, value: object) -> JsonObject:
     try:
         frozen = freeze_json_object(value)
     except JsonValueError as exc:
         raise _config_error((name,), exc.reason, f"json_{exc.kind}") from None
-    if _contains_nul(frozen):
-        # PostgreSQL text and jsonb cannot store U+0000; both adapters reject it identically.
+    if contains_nul(frozen):
         raise _config_error((name,), "Must not contain the NUL character (U+0000).", "value_error")
     return frozen
 
