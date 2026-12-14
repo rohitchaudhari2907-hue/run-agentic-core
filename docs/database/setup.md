@@ -96,7 +96,7 @@ is the configured test role **and** this marker is present - all three together.
   command again: it resumes and re-verifies the final privilege model.
 * Table grants are explicit. Tables are created later by Alembic, which grants the runtime role
   exactly `SELECT, INSERT, UPDATE` on each business table and `SELECT` on `alembic_version`.
-  Re-running the script after migrations re-applies and re-verifies those grants.
+  Re-running the script after migrations re-applies and re-verifies them for `agents`, `agent_versions`, `agent_executions` and `alembic_version` only; the grants on later tables come from the migrations alone (specification 005 section 22.4).
 
 Optional hardening the script deliberately does **not** do, because it changes a shared system
 database: `REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;` (by default any role can connect to the

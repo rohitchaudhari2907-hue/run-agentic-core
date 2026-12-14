@@ -44,6 +44,8 @@ Rollback: restore the backup into a new database, then start the old build. `ale
 
 A process that died during a tool call leaves an `in_flight` row on a `running` execution; `reconcile-executions` (also run at startup) records it as `outcome_unknown` and the execution as `interrupted`. The tool is not called again. Whether the remote system acted must be checked there.
 
+**Privilege checks after upgrading.** `scripts/db/bootstrap.sql` re-verifies the table privileges of `agents`, `agent_versions`, `agent_executions` and `alembic_version` only. The grants on `agent_execution_attempts` (`0002`) and on the `0003` tables come from the migrations and are tested on the test database, not re-checked by the script (specification 005 section 22.4).
+
 ## Enabling an LLM provider (M4)
 
 1. **Install only what you enable.** `uv sync --extra openai` / `--extra anthropic` / `--extra bedrock` (combine as needed). The base install imports no vendor SDK; enabling a provider whose extra is missing fails at startup with a clear message naming the extra.

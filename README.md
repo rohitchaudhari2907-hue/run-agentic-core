@@ -4,7 +4,7 @@
 
 A reusable, modular and provider-independent enterprise Agentic AI framework: core framework, backend APIs, agent runtime and (later) Python SDK. See [docs/ROADMAP.md](docs/ROADMAP.md) for the full plan and status.
 
-**Status: M1 — Core Framework Foundation.** FastAPI app, configuration, structured logging with correlation IDs, standard error handling, agent contracts, a provider-independent runtime interface and a mock runtime. No LLM, database or network access is used or required.
+**Status:** version `0.5.0` (prepared locally on its feature branch; not merged, tagged or released). Agent management, execution history, PostgreSQL persistence, the LLM gateway (verified offline only) and prompt and tool management. The default configuration needs no model key, database or network. What is and is not verified: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Requirements
 
@@ -167,11 +167,18 @@ verified against mocked transports only (`docs/specifications/004-llm-gateway.md
 
 ### Tools (M5, Phases 4-7)
 
-`/api/v1/tools` registers, versions and publishes tools. Python function tools are supplied by the host with `create_app(python_tools={...})`; REST tools call services the operator names in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (extra `rest`). MCP tools call Streamable HTTP servers named in the same file (extra `mcp`; no stdio). A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names the kind. Tools and their recorded calls are stored by the selected backend; for a restart-surviving walkthrough on the test database see [docs/api/README.md](docs/api/README.md). To try it in Swagger (`http://127.0.0.1:8000/docs`) with demo tools, handlers, a local orders service and a local MCP server (needs `uv sync --extra mcp`, or `--all-extras`):
+`/api/v1/tools` registers, versions and publishes tools. Python function tools are supplied by the host with `create_app(python_tools={...})`; REST tools call services the operator names in `RUN_AGENTIC_TOOLS_CONNECTIONS_FILE` (extra `rest`). MCP tools call Streamable HTTP servers named in the same file (extra `mcp`; no stdio). A `python` agent pins exact published tool versions and its handler calls them; there is no invoke endpoint, execution is off until `RUN_AGENTIC_TOOLS_ENABLED_KINDS` names the kind. Tools and their recorded calls are stored by the selected backend.
+
+### M5 demonstration
+
+Versioned prompts and pinned Python, REST and MCP tools, on the test database with the offline fake model and local test servers (needs all extras):
 
 ```powershell
-.venv\Scripts\python.exe scripts\demo\m5_tool_host.py --port 8000
+powershell -ExecutionPolicy Bypass -File scripts\demo\m5_demo.ps1          # runs by itself
+powershell -ExecutionPolicy Bypass -File scripts\demo\m5_demo.ps1 -Serve   # for Swagger
 ```
+
+Step by step: [docs/testing/m5-manual-walkthrough.md](docs/testing/m5-manual-walkthrough.md).
 
 ## Configuration
 
@@ -210,7 +217,7 @@ Dependencies point inward only: `api → application → domain`; `infrastructur
 
 ## Versioning
 
-The **framework release version** (currently `0.4.0`, the M4 release candidate: not yet tagged) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
+The **framework release version** (currently `0.5.0`, prepared locally and not yet tagged; `v0.4.0` is the latest release) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
 
 ## Repositories
 

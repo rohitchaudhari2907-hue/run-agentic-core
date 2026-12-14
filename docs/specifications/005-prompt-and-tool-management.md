@@ -1,6 +1,6 @@
 # Specification 005 - Prompt and Tool Management (M5)
 
-Status: **in progress.** Phase 0 (documentation), **Phase 1 (the prompt registry, memory mode only)**, **Phase 2 (agents pin an exact prompt version)**, **Phase 3 (user templates, verified offline)**, **Phase 4 (tool registry, Python tools and invocation core, memory mode)** **Phase 5 (agents call pinned tools, memory mode)**, **Phase 6 (REST tools, memory mode, loopback services only)** **Phase 7 (MCP tools over Streamable HTTP, loopback servers only)** and **Phase 8 (PostgreSQL storage for prompts, tools and tool calls, revision `0003`)** are done and verified; M5 as a whole is not complete. Branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`). Phase 9 is not implemented. The summaries of Phases 1-7 (sections 14-20) describe the state when each was verified, in memory mode; since Phase 8 the PostgreSQL backend serves the same endpoints (section 21). Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003). Every endpoint, field, setting and error code below is **provisional** until the phase that implements it is verified.
+Status: **implemented; acceptance review complete (section 22).** Phases 0-9 are done. Version `0.5.0` is prepared locally on branch `feature/m5-prompt-tool-management`, created from the released tag `v0.4.0` (`71d60fd`); it is **not merged or tagged**. Verification is on memory and on the disposable database `run_agentic_test`, with the offline fake model provider and loopback REST and MCP servers only. The summaries in sections 14-21 describe the state when each phase was verified. Decisions: ADR-0018 (pinned prompt and tool references) and ADR-0019 (tool execution security, invocation records, revision 0003).
 
 ## 1. Goal and roadmap acceptance
 
@@ -237,7 +237,7 @@ Revision `0003` adds, all additive (no existing row or column changes, nothing b
 | 6 | REST tools against a local test server | Success, 4xx, 5xx, timeout, oversized body, redirect refused, unknown connection; ambiguous outcome never retried |
 | 7 | MCP tools (streamable HTTP) against a local test server | Success, remote error, schema drift refused, server down |
 | 8 | Revision `0003`, PostgreSQL adapters, startup check, reconciliation | **Done.** Shared contract suites green on `run_agentic_test`; upgrade and guarded downgrade verified; stale `in_flight` becomes `outcome_unknown` (section 21) |
-| 9 | Demo script, manual guide, acceptance review, version `0.5.0` on the branch | Every row of section 10 met or listed as a limitation |
+| 9 | Demo script, manual guide, acceptance review, version `0.5.0` on the branch | **Done.** Every row of section 10 met or listed as a limitation (section 22) |
 
 Compatibility checks at every phase: the full M1-M4 suite unchanged and green; a v0.4.0-shaped agent configuration registers, publishes and executes identically; `POST /agents/mock/execute` unchanged; the OpenAPI diff is additive only; a revision-0002 execution row reads correctly; `AgentRepository` and `ExecutionHistoryRepository` contract suites pass unmodified.
 
@@ -297,48 +297,12 @@ Phase 9 also checks the limits that are verified only offline (section 11) and s
 | **Roadmap requirement** | Prompt Registry, system prompts, user prompt templates, prompt variables, versioning, published versions, prompt testing; Tool Registry, Python, REST and MCP tools; validation of arguments and outputs; permissions and execution policies; tool output treated as untrusted; REST and MCP tools work against test servers |
 | **Design choices of this specification** | Exact pins (D2), strict `{{name}}` engine (D4), constants-only system variables (D5), `user_text` (D6), streamable HTTP MCP only (D7), operator-named connections and secret-by-name (D8), no standalone invoke endpoint (D9), approval-required fail-closed (D10), invocation records in M5 (D11), archived pins keep working under current restrictions (D12), no retries (D13), one late revision `0003` (D3), `config_schema_version` 2 only with tools |
 
-## 13. Planned manual walkthrough (provisional; delivered in Phase 9)
+## 13. Manual walkthrough (delivered in Phase 9)
 
-The guide will live at `docs/testing/m5-manual-walkthrough.md` (index `docs/testing/README.md`), with an automated mirror `scripts/demo/m5_demo.py` and `tests/api/test_m5_demo_script.py`. Python tools and handlers can be registered only in code, so the walkthrough starts a **demo host** (`scripts/demo/m5_demo_host.py`) that embeds the same application with the memory or PostgreSQL backend, the fake provider, the `tool-runner` handler, a Python demo tool, and local REST (`127.0.0.1:8801`) and MCP (`127.0.0.1:8802`) test servers. Everything else is done in Swagger (`/docs`) or PowerShell.
-
-Setup (from `run-agentic-core`; replace `uv` by `py -3.12 -m uv` if it is not on PATH). The MCP SDK needs its extra:
-
-```powershell
-uv sync --frozen --python 3.12 --extra mcp          # provisional extra name (also pulls the REST client)
-uv run python scripts\demo\m5_demo_host.py          # leave running; prints the base URL
-$api = "http://127.0.0.1:8000/api/v1"
-function J($o) { $o | ConvertTo-Json -Depth 10 }
-```
-
-| # | Do | Copy | Proof |
-|---|---|---|---|
-| 1 | Open `/docs`. `GET /runtimes`, `GET /tools/kinds` | none | `llm`, `mock`, `python` present; kinds and connection names listed, no URLs |
-| 2 | `POST /prompts` (below) | `$promptId`, version `revision` | 201, version 1 DRAFT |
-| 3 | `POST /prompts/$promptId/versions/1/render`, then again with an undeclared variable | none | Rendered text; second call 422 without echoing the value |
-| 4 | Publish version 1 with `expected_revision`; `PUT` the same version | none | PUBLISHED; the PUT is 409 |
-| 5 | Register and publish the `llm` agent pinning `refund-policy` v1; execute | `$agentId`, `$executionId` | Output shows the rendered prompt; response names `refund-policy` v1 |
-| 6 | Publish prompt version 2; execute the same agent again | none | Still version 1 (pinned) |
-| 7 | Register and publish the Python tool, a REST tool, an MCP tool (bodies in the guide) | `$toolId` each | Each version PUBLISHED; creating a REST tool for an unknown connection fails publish with 422 |
-| 8 | Publish demo agents `demo-python-tool`, `demo-rest-tool`, `demo-mcp-tool`, each pinning one tool; execute each with `{"tool": "<key>", "arguments": {...}}` | `$executionId` each | Each completes; `GET /executions/$executionId` lists one tool call with sizes and outcome, no payloads |
-| 9 | Execute `demo-rest-tool` with arguments that violate the schema; then ask the REST test server for its `/orders/bad` answer | none | `TOOL_INPUT_INVALID` (nothing sent); `TOOL_OUTPUT_INVALID` (delivered) |
-| 10 | Execute `demo-python-tool` asking for the REST tool's key | none | `TOOL_NOT_PERMITTED`, record `not_dispatched`; execution FAILED |
-| 11 | Stop the REST test server (the host prints the command); execute `demo-rest-tool` | `$executionId` | 502 envelope; invocation `not_dispatched` (refused) or `outcome_unknown` (lost), never retried |
-| 12 | Restart the host on PostgreSQL (`run_agentic_test` only; migrate it to `0003` beforehand with the documented migrator role) | none | Host starts only at revision `0003` |
-| 13 | `GET /executions/$executionId` for an ID copied **before** the restart | the same `$executionId` | The same record returns, with its tool calls and prompt reference |
-
-Step 2 (provisional JSON):
-
-```powershell
-$prompt = Invoke-RestMethod -Method Post "$api/prompts" -ContentType "application/json" -Body (J @{
-  key = "refund-policy"
-  config = @{ display_name = "Refund policy"; description = "demo"
-    system = "You are a {{tone}} refund assistant."
-    variables = @(@{ name = "tone"; type = "string"; required = $true; max_length = 40 }) } })
-$promptId = $prompt.prompt.prompt_id          # copy
-$promptRevision = $prompt.version.revision    # copy
-```
-
-Nothing in this walkthrough reads a credentials file or prints a secret; the demo host uses only the fake provider and loopback test servers.
+- Guide: [docs/testing/m5-manual-walkthrough.md](../testing/m5-manual-walkthrough.md).
+- Entry point: `scripts/demo/m5_demo.ps1` (automatic, or `-Serve` for Swagger), driven by `scripts/demo/m5_demo.py`, which is also the only source of the request bodies.
+- Host: the existing `scripts/demo/m5_tool_host.py`, with the `tool-runner` handler of section 5.4. The separately named host and the mirror test proposed in Phase 0 were not created.
+- Each run uses new registry keys, so earlier demonstration data never has to be cleared.
 
 ## 14. Phase 1 verification summary (memory mode)
 
@@ -462,4 +426,53 @@ All ten criteria of section 9.1 are met in memory mode. With the PostgreSQL back
 - **Verified on real PostgreSQL 17:** the shared prompt, tool and invocation contracts; concurrent call allocation, concurrent announcements and resolutions, resolution against reconciliation in both lock orders, announcement against a finishing execution, a late completion after reconciliation or finishing; a failed announcement (a real lock timeout) with no call; upgrade from a populated `0002` schema with unchanged rows; constraints, triggers and runtime-role privileges; Alembic drift; guarded downgrade and re-upgrade.
 - **Verified with real processes and HTTP** (`tests/integration/postgres/test_pg_m5_restart.py`): through the demo host (`scripts/demo/m5_tool_host.py --backend postgresql-test`), definitions, pins and execution records read back identically by ID after a restart before anything new ran, and the pinned agents executed again; through `tests/support/pg_tool_host.py` (a host with one handler), killed during a REST call, followed by `python -m run_agentic serve`, whose startup recovery recorded `outcome_unknown` while the service had received exactly one request. `python -m run_agentic serve` registers no Python handler, so it cannot execute a tool-calling agent.
 - **Not covered:** a database server failure during a write (the unknown-commit path is the shared one of M3); `run_agentic_db`; the privilege re-verification in `scripts/db/bootstrap.sql`, which lists the three M3 tables only (grants are issued by the migrations).
-- **Manual check:** see `docs/api/README.md`, "M5 walkthrough on PostgreSQL".
+- **Manual check:** see `docs/testing/m5-manual-walkthrough.md`.
+
+## 22. Acceptance review (Phase 9)
+
+Scope of "verified": real PostgreSQL 17 (`run_agentic_test`), real processes and loopback HTTP, the offline fake model provider, and REST and MCP servers on 127.0.0.1. "STEP n" is a line of `m5_demo.ps1`; "A n" and "B n" are rows of the Swagger walkthrough.
+
+### 22.1 Roadmap criteria
+
+| Roadmap criterion | Named tests | Demonstration |
+|---|---|---|
+| Prompt registry, system prompts, variables | `test_prompts_api.py`: `test_register_returns_201_location_and_draft_version_one`, `test_render_preview_returns_the_intended_text_for_a_draft`, `test_render_rejects_invalid_variables_without_echoing_them`; `PromptRepositoryContract` on memory and PostgreSQL | STEP 1-2; A1-A5 |
+| User prompt templates | `test_user_templates_adapters.py`: `test_the_sdk_sends_the_exact_rendered_system_and_user_text` (mocked transports); `test_prompt_pinning_api.py`: `test_execution_input_stays_in_the_user_role_and_cannot_override_a_constant` | STEP 2; A5 |
+| Versioning, published versions, prompt testing | `test_prompts_api.py`: `test_published_version_cannot_be_edited_or_republished`, `test_second_draft_flow_and_one_draft_rule`; `test_prompt_pinning_api.py`: `test_pins_resolve_to_the_exact_version_through_publication_and_archival` | STEP 3-4; A6-A10 |
+| Tool registry | `test_tools_api.py`: `test_register_publish_version_and_archive`; `ToolRepositoryContract` on memory and PostgreSQL | STEP 5-6 |
+| Python function tools | `test_agent_tools_api.py`: `test_a_pinned_tool_is_called_once_and_recorded` | STEP 7; B1 |
+| REST API tools | `test_rest_tools_api.py`: `test_one_request_validated_output_and_one_succeeded_record` | STEP 7; B2 |
+| MCP server integrations | `test_mcp_tools_api.py`: `test_publish_discovers_and_execution_calls_once` | STEP 5, 7; B3 |
+| Tool input and output validation | `test_tool_invoker.py`: `test_invalid_arguments_call_the_tool_zero_times`, `test_invalid_output_is_detected_after_one_call_and_never_retried`; `test_rest_tools_api.py`: `test_an_unusable_answer_is_output_invalid_after_one_request` | STEP 8-9; B4-B9 |
+| Tool permissions and allowlists | `test_agent_tools_api.py`: `test_the_same_handler_without_a_pin_is_refused`; `test_tool_invoker.py`: `test_only_pinned_keys_are_permitted_whether_or_not_they_exist`; `test_tools_api.py`: `test_there_is_no_way_to_invoke_a_tool_over_http` | STEP 10; B10-B12 |
+| Tool execution policies | `test_agent_tools_api.py`: `test_current_operator_policy_applies_to_an_already_published_agent`, `test_an_approval_required_pin_never_dispatches`; `test_tool_invoker.py`: `test_the_per_execution_invocation_limit`, `test_the_execution_deadline_bounds_the_call` | tests only |
+| Tool output is untrusted; no payloads in logs or history | `test_agent_tools_api.py`: `test_arguments_and_results_stay_out_of_history_and_logs`; `test_tool_invoker.py`: `test_arguments_and_results_never_reach_logs_errors_or_records`; `test_mcp_tools_api.py`: `test_nothing_private_reaches_logs_or_history_at_debug` | B1-B13: records hold byte counts only |
+| Record before dispatch, never replay | `test_pg_tool_invocations.py`: `test_no_transaction_is_open_while_the_tool_runs_and_the_record_is_committed`, `test_if_the_announcement_cannot_be_stored_nothing_is_sent`; `test_pg_m5_restart.py`: `test_a_host_killed_during_a_call_leaves_outcome_unknown_and_nothing_is_replayed` | STEP 11; B13 |
+| Persistence across restart | `test_pg_m5_restart.py`: `test_definitions_pins_and_history_survive_a_restart_of_the_demo_host`; `test_pg_m5_demo.py`: `test_the_demonstration_is_repeatable_without_clearing_data` | STEP 12-15; restart section |
+
+**Verdict:** the M5 acceptance sentence (section 1) is met within the scope above. Both user stories of section 2 are demonstrated.
+
+### 22.2 What each launcher proves
+
+`python -m run_agentic serve` reads all M5 records, executes `llm` agents with pinned prompts and runs startup recovery (STEP 13-14 and the process-kill test). It registers no Python handler or function, so **tool-calling agents need a host that does**: the demo host (STEP 1-11 and 15) or `tests/support/pg_tool_host.py`.
+
+`dispatched: true` is recorded **intent**: it is committed before the call and is not evidence that the other side received it. In the demonstration and in the kill test the loopback server's own counter is the evidence of receipt.
+
+### 22.3 Skipped tests
+
+Besides the three opt-in live-provider tests, two contract tests are skipped in their PostgreSQL run: `test_two_repositories_do_not_share_state` in the prompt and tool contracts. It states that two in-memory repositories are independent, which is false by design for two adapters on one database. The same tests run and pass in `TestInMemoryPromptRepository` and `TestInMemoryToolRepository`. Shared state across PostgreSQL connections is what the restart tests rely on.
+
+### 22.4 Database privilege checks
+
+`scripts/db/bootstrap.sql` (run by an administrator, never by a test) verifies role memberships, that the runtime role has no `CREATE` or `TEMPORARY` right, that the migration login has no direct DDL right, that login roles have passwords, and the table privileges of `agents`, `agent_versions`, `agent_executions` and `alembic_version` **only**. It neither grants nor re-checks `agent_execution_attempts` or the five tables of revision `0003`.
+
+Those grants are issued by migrations `0002` and `0003` and asserted on `run_agentic_test` with the test roles: `test_migration_0001.py` `test_catalog_privileges_of_the_app_role` (the four M3/M4 tables and `alembic_version`), `test_migration_0003.py` `test_runtime_role_privileges_on_the_new_tables` and `test_migration_login_has_no_rights_of_its_own_on_the_new_tables`. They say nothing about the grants in any other database.
+
+### 22.5 Limitations
+
+- No live model provider has been called. User templates are verified against mocked transports only.
+- REST and MCP are verified against loopback servers: no TLS, remote host, proxy or third-party server. MCP stdio is not supported.
+- A database server failure in the middle of a write is **not tested** for the new tables. The unknown-commit handling is the one shared with M3.
+- `run_agentic_db` has not been migrated to `0003`.
+- `bootstrap.sql` covers only the tables listed in 22.4.
+- No authentication, roles, tenants or approval workflow (M8); no model-driven tool loop (M6); no tool traces or metrics (M9).

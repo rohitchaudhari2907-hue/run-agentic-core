@@ -1,8 +1,12 @@
-"""Local host for trying agent tool calls (M5 Phases 4 to 7).
+"""Local host for trying agent tool calls (M5 Phases 4 to 9).
+
+The demonstration entry point is ``m5_demo.ps1``, which starts this host.
 
 It registers the trusted Python tool ``add-numbers`` and three agent handlers: ``sum-with-tool``
 calls that tool with ``{"a", "b"}``; ``lookup-order`` calls the REST tool ``order-lookup`` with
-``{"order_id"}``; ``echo-via-mcp`` calls the MCP tool ``mcp-echo`` with ``{"message"}``. You
+``{"order_id"}``; ``echo-via-mcp`` calls the MCP tool ``mcp-echo`` with ``{"message"}``.
+``tool-runner`` takes ``{"tool", "arguments"}`` and calls that key, so a demonstration can use new
+tool keys on every run; the agent version's pins still decide what it may call. You
 register the REST and MCP tools through the API. It also starts an orders **test service** on
 127.0.0.1:8801 and an **MCP test server** on 127.0.0.1:8802, reached through the connections of
 ``m5_connections.json``. ``python -m run_agentic serve`` does none of this. The three tool kinds
@@ -25,7 +29,8 @@ random for this run and never shown. Three demo-only routes exist outside ``/api
     POST /demo/tool-policy    {"python_enabled": false} switches Python tools off without a
                               restart (a real server reads RUN_AGENTIC_TOOLS_ENABLED_KINDS)
 
-Orders: ``1001`` and ``1002`` exist and any other id is a 404. The order ``slow`` and the message
+Orders: ``1001`` and ``1002`` exist, ``bad`` answers without a status (for output validation) and
+any other id is a 404. The order ``slow`` and the message
 ``slow`` are received and not answered in time.
 """
 
@@ -61,6 +66,7 @@ ORDERS_PORT = 8801  # the port named in m5_connections.json
 ORDERS = {
     "1001": {"order_id": "1001", "status": "shipped", "total": 42.5},
     "1002": {"order_id": "1002", "status": "processing", "total": 17},
+    "bad": {"order_id": "bad"},
 }
 
 
@@ -135,6 +141,16 @@ async def echo_via_mcp(request: HandlerRequest) -> HandlerResult:
     return HandlerResult({"echo": thaw_json(result.data)})  # untrusted, schema-checked data
 
 
+async def tool_runner(request: HandlerRequest) -> HandlerResult:
+    """Demonstration only: a real handler calls fixed, named tools."""
+    assert request.tools is not None  # noqa: S101 - provided to every registered-agent execution
+    result = await request.tools.invoke(
+        str(request.input["tool"]),
+        thaw_json(request.input["arguments"]),  # type: ignore[arg-type]
+    )
+    return HandlerResult({"result": thaw_json(result.data)})  # untrusted, schema-checked data
+
+
 def build(settings: Settings, orders: OrdersService, mcp: McpDemoServer) -> FastAPI:
     calls = {"add_numbers_calls": 0}
 
@@ -148,6 +164,7 @@ def build(settings: Settings, orders: OrdersService, mcp: McpDemoServer) -> Fast
             "sum-with-tool": sum_with_tool,
             "lookup-order": lookup_order,
             "echo-via-mcp": echo_via_mcp,
+            "tool-runner": tool_runner,
         },
         python_tools={"add-numbers": add_numbers},
     )
@@ -200,13 +217,13 @@ def connections_for(orders_port: int, mcp_port: int) -> Path:
     return path
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--backend", choices=["memory", "postgresql-test"], default="memory")
     parser.add_argument("--orders-port", type=int, default=ORDERS_PORT)
     parser.add_argument("--mcp-port", type=int, default=MCP_PORT)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     connections = CONNECTIONS_FILE
     if (args.orders_port, args.mcp_port) != (ORDERS_PORT, MCP_PORT):
         connections = connections_for(args.orders_port, args.mcp_port)
