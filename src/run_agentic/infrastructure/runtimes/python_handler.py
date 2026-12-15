@@ -41,12 +41,15 @@ class PythonHandlerRuntime:
             agent_key=self._agent_key,
             version=self._version,
             tools=context.tools,
+            agents=context.agents,
         )
         try:
             result = await self._handler(request)  # CancelledError propagates
-        finally:  # the tools are the handler's: they end with it, not with output validation
+        finally:  # tools and delegates are the handler's: they end with it
             if context.tools is not None:
                 context.tools.close()
+            if context.agents is not None:
+                await context.agents.close()
         if not isinstance(result, HandlerResult):
             raise AgentOutputInvalidError
         try:

@@ -6,8 +6,16 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from run_agentic.domain.agent_registry import MAX_TOOL_PINS, AgentLifecycleStatus, AgentRole
+from run_agentic.domain.agent_registry import (
+    MAX_DELEGATE_PINS,
+    MAX_TOOL_PINS,
+    AgentLifecycleStatus,
+    AgentRole,
+)
 from run_agentic.domain.agents import ExecutionStatus
+from run_agentic.domain.delegation import DelegationMode, DelegationOutcome
+from run_agentic.domain.executions import ExecutionRecordStatus
+from run_agentic.domain.runs import RunState
 from run_agentic.domain.tools import InvocationOutcome, ToolKind
 
 
@@ -32,6 +40,13 @@ class ToolPinModel(_Strict):
     version: int = Field(examples=[1])
 
 
+class DelegatePinModel(_Strict):
+    """An exact agent version a supervisor may delegate to. There is no ``latest``."""
+
+    key: str = Field(examples=["datapoint-lookup"])
+    version: int = Field(examples=[1])
+
+
 class AgentConfigRequest(_Strict):
     display_name: str = Field(min_length=1, max_length=100, examples=["Echo agent"])
     description: str = Field(default="", max_length=1000)
@@ -51,6 +66,14 @@ class AgentConfigRequest(_Strict):
             "one per key. Eligibility is checked at publication."
         ),
     )
+    delegates: list[DelegatePinModel] = Field(
+        default_factory=list,
+        max_length=MAX_DELEGATE_PINS,
+        description=(
+            "Supervisors only: exact published specialist or supervisor versions it may delegate "
+            "to, at most one per key. Eligibility is checked at publication."
+        ),
+    )
 
 
 class RegisterAgentRequest(_Strict):
@@ -60,7 +83,10 @@ class RegisterAgentRequest(_Strict):
         examples=["echo-agent"],
     )
     runtime_type: str = Field(examples=["python"], description="One of GET /runtimes.")
-    role: AgentRole = Field(default=AgentRole.STANDALONE, description="Only 'standalone' in M2.")
+    role: AgentRole = Field(
+        default=AgentRole.STANDALONE,
+        description="A 'supervisor' needs delegates and the 'workflow' or 'python' runtime.",
+    )
     config: AgentConfigRequest
 
 
@@ -108,6 +134,7 @@ class AgentConfigResponse(BaseModel):
     runtime_config: dict[str, Any]
     execution: ExecutionConfigResponse
     tools: list[ToolPinModel] = Field(default_factory=list)
+    delegates: list[DelegatePinModel] = Field(default_factory=list)
 
 
 class VersionResponse(BaseModel):
@@ -206,6 +233,87 @@ class ToolCallResponse(BaseModel):
     result_bytes: int | None
 
 
+class DelegationResponse(BaseModel):
+    """One delegation of a supervisor execution. Never contains an input or an output."""
+
+    sequence: int = Field(description="Call order within the parent, from 1.")
+    step: str | None = Field(description="Workflow step; `null` for a Python supervisor.")
+    agent_key: str
+    version: int | None = Field(description="Pinned version; `null` if the key was not pinned.")
+    child_execution_id: UUID | None = Field(
+        description="`null` when the delegation was refused: no child exists."
+    )
+    dispatched: bool = Field(
+        description=(
+            "`true` once the delegate's handler may have run. It does not say that anything was "
+            "sent outside the server; the child's attempts and tool calls do."
+        )
+    )
+    outcome: DelegationOutcome | None = Field(description="`null` while unresolved.")
+    error_code: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    mode: DelegationMode = Field(
+        default=DelegationMode.FORWARD,
+        description="`compensation` for the delegation that undoes a successful step.",
+    )
+    attempt: int = Field(
+        default=1, description="1 for the original delegation; 2 and 3 are retries of it."
+    )
+    retry_of: int | None = Field(
+        default=None,
+        description=(
+            "`sequence` of the attempt this one retries. A retry exists only where RUN had "
+            "positive evidence that the previous attempt never started its handler."
+        ),
+    )
+    compensates: int | None = Field(
+        default=None, description="`sequence` of the forward delegation a compensation undoes."
+    )
+    compensates_execution_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The execution that holds that forward delegation, when it is not this one: after a "
+            "resume, a compensation undoes a step an earlier execution of the same run completed."
+        ),
+    )
+
+
+class RunInfo(BaseModel):
+    """The resumable run a `workflow` supervisor execution belongs to. Metadata only: the
+    checkpoints behind it are never returned."""
+
+    run_id: UUID = Field(description="The first execution of the run; stable across resumes.")
+    state: RunState = Field(
+        description=(
+            "`running`; `suspended` (resumable); `blocked` (a started step has no confirmed "
+            "success: final); `completed`; `failed`; `expired`."
+        )
+    )
+    ordinal: int = Field(description="1 for the original execution, then one more per resume.")
+    resumed_from: UUID | None = Field(
+        description="The execution this one continued; `null` for the original."
+    )
+    reused_steps: list[str] | None = Field(
+        default=None,
+        description=(
+            "Resume responses only: the steps that succeeded earlier and were not run again."
+        ),
+    )
+
+
+class DuplicateExecutionResponse(BaseModel):
+    """The answer to a repeated `Idempotency-Key` request: nothing was started. History holds no
+    output, so none is returned; read the execution for its status."""
+
+    execution_id: UUID = Field(description="The first execution that used this key.")
+    status: ExecutionRecordStatus | None = Field(
+        description="Its status now (`running` while it is still running)."
+    )
+    run: RunInfo | None = None
+    duplicate: Literal[True] = True
+
+
 class AgentExecuteResponse(BaseModel):
     execution_id: str
     correlation_id: str
@@ -234,9 +342,16 @@ class AgentExecuteResponse(BaseModel):
         default=None,
         description="Pinned prompt key and version; `null` for agents with inline instructions.",
     )
+    delegations: list[DelegationResponse] | None = Field(
+        default=None,
+        description="Supervisors only: what was delegated or refused, in call order.",
+    )
     tool_calls: list[ToolCallResponse] | None = Field(
         default=None,
         description="Tool calls and refusals of this run; `null` when there were none.",
+    )
+    run: RunInfo | None = Field(
+        default=None, description="`workflow` supervisors only: the resumable run and its state."
     )
 
 

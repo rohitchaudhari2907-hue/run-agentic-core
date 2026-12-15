@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SDKS = ("openai", "anthropic", "aiobotocore")
 
 
-def test_the_demo_passes_against_the_test_database_at_revision_0003(
+def test_the_demo_passes_against_the_test_database_at_revision_0006(
     pg_settings: IntegrationTestDatabaseSettings,
 ) -> None:
     result = subprocess.run(  # noqa: S603 - fixed arguments
@@ -31,7 +31,7 @@ def test_the_demo_passes_against_the_test_database_at_revision_0003(
     out = result.stdout
     assert result.returncode == 0, out[-1500:] + result.stderr[-1500:]
     assert "DEMO PASS" in out
-    assert "disposable test database at revision 0003" in out
+    assert "disposable test database at revision 0006" in out
     assert "restart, same executions" in out  # a fresh process read the same executions back
     assert pg_settings.app_password.get_secret_value() not in out + result.stderr
     if all(importlib.util.find_spec(name) is not None for name in SDKS):

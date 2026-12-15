@@ -39,6 +39,24 @@ Tool calls (M5, revision 0003) and the same boundary
   cannot replace an outcome that finalisation or reconciliation already recorded.
 * ``record_finished`` and ``reconcile_stale`` close unresolved calls as ``outcome_unknown`` in the
   same transaction that ends the execution. Nothing is ever replayed.
+
+Delegations (M6, revision 0004) and the same boundary
+-----------------------------------------------------
+* A child is an ordinary execution row. Its parent link lives **only** in ``agent_delegations``
+  (``child_execution_id``), never in the shared correlation ID: ``create_child`` inserts the
+  child's RUNNING row and the delegation row in **one** transaction, after locking the parent
+  ``FOR SHARE`` so a finaliser or reconciler of the parent waits for it. The child's own
+  ``record_started`` is never called, so it has exactly one start write.
+* ``mark_delegation_started`` commits the handler-start mark before the delegate's runtime is
+  invoked. It locks the child row ``FOR SHARE`` and is a compare-and-swap on ``state = 'created'``,
+  so it and a reconciler cannot both win; no transaction is open while the delegate runs.
+* ``record_finished`` resolves the delegation in the **same transaction** as the child's
+  compare-and-swap, and only the winner writes it. Reconciliation resolves, in one transaction:
+  (1) a delegation whose child is already terminal, from that terminal status; (2) a created
+  but never started delegation as ``not_dispatched`` with its child ``failed``
+  (``DELEGATION_NOT_STARTED``); (3) a started delegation of a stale child as ``outcome_unknown``
+  with the child ``interrupted``. A late finish, start mark or refusal never overwrites any of it.
+* A refusal before dispatch is one already-resolved row on the parent with no child.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -50,7 +68,15 @@ from sqlalchemy import ColumnElement, Table, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from run_agentic.domain.agent_registry import Page
-from run_agentic.domain.agents import TokenUsage
+from run_agentic.domain.agents import ParentLink, TokenUsage
+from run_agentic.domain.delegation import (
+    ERROR_NOT_STARTED,
+    DelegationOutcome,
+    DelegationRecord,
+    DelegationState,
+    delegation_outcome,
+    links_consistent,
+)
 from run_agentic.domain.errors import (
     ExecutionIdConflictError,
     RunAgenticError,
@@ -73,12 +99,30 @@ from run_agentic.domain.llm import (
     close_unresolved,
     summarize_attempts,
 )
+from run_agentic.domain.runs import AttemptReservation
 from run_agentic.domain.tools import InvocationOutcome, ToolInvocationRecord
 from run_agentic.infrastructure.postgres.database import PostgresDatabase
+from run_agentic.infrastructure.postgres.delegation_rows import (
+    DELEGATION_ERRORS,
+    DELEGATIONS,
+    delegation_from,
+    delegation_values,
+)
 from run_agentic.infrastructure.postgres.models import (
     AgentExecutionAttemptRow,
     AgentExecutionRow,
     AgentRow,
+)
+from run_agentic.infrastructure.postgres.run_store import (
+    Fenced,
+    PostgresRuns,
+    fenced,
+    may_write,
+    reserve,
+    settle_ended_runs,
+    settle_reservations,
+    settle_run,
+    store_checkpoint,
 )
 from run_agentic.infrastructure.postgres.tool_invocation_rows import (
     IN_FLIGHT_CALL,
@@ -164,6 +208,11 @@ def _record_from(row: Mapping[str, Any]) -> ExecutionRecord:
         usage=usage,
         error_code=row["error_code"],
         model_run=model_run,
+        parent=(
+            None
+            if row["parent_execution_id"] is None
+            else ParentLink(row["parent_execution_id"], row["parent_sequence"], row["parent_depth"])
+        ),
     )
 
 
@@ -220,6 +269,20 @@ def _model_run_values(run: ModelRunSummary | None) -> dict[str, Any]:
     }
 
 
+def _start_values(record: ExecutionRecord) -> dict[str, Any]:
+    return {
+        "execution_id": record.execution_id,
+        "correlation_id": record.correlation_id,
+        "agent_id": record.agent_id,
+        "version_id": record.version_id,
+        "agent_version": record.version_number,
+        "runtime_type": record.runtime_type,
+        "status": record.status.value,
+        "started_at": record.started_at,
+        "deadline_at": record.deadline_at,
+    }
+
+
 def _filters(query: ExecutionQuery) -> list[ColumnElement[bool]]:
     conditions: list[ColumnElement[bool]] = []
     if query.agent_id is not None:
@@ -228,10 +291,13 @@ def _filters(query: ExecutionQuery) -> list[ColumnElement[bool]]:
         conditions.append(EXECUTIONS.c.agent_version == query.version)
     if query.status is not None:
         conditions.append(EXECUTIONS.c.status == query.status.value)
+    if query.parent_execution_id is not None:
+        # Parenthood is the delegation row, never a shared correlation ID.
+        conditions.append(DELEGATIONS.c.parent_execution_id == query.parent_execution_id)
     return conditions
 
 
-class PostgresExecutionHistoryRepository:
+class PostgresExecutionHistoryRepository(PostgresRuns):
     """``clock`` overrides the reconciliation time (tests only); by default the database clock."""
 
     def __init__(
@@ -249,19 +315,13 @@ class PostgresExecutionHistoryRepository:
         if record.status is not ExecutionRecordStatus.RUNNING:
             msg = "A new execution record must be RUNNING."
             raise ValueError(msg)
-        values = {
-            "execution_id": record.execution_id,
-            "correlation_id": record.correlation_id,
-            "agent_id": record.agent_id,
-            "version_id": record.version_id,
-            "agent_version": record.version_number,
-            "runtime_type": record.runtime_type,
-            "status": record.status.value,
-            "started_at": record.started_at,
-            "deadline_at": record.deadline_at,
-        }
         async with self._db.write_tx() as session:
-            await execute_write(session, insert(EXECUTIONS).values(**values), _CONSTRAINT_ERRORS)
+            await self._insert_execution(session, record)
+
+    async def _insert_execution(self, session: Any, record: ExecutionRecord) -> None:
+        await execute_write(
+            session, insert(EXECUTIONS).values(**_start_values(record)), _CONSTRAINT_ERRORS
+        )
 
     async def record_finished(self, execution_id: UUID, outcome: ExecutionOutcome) -> bool:
         usage = outcome.usage
@@ -278,14 +338,31 @@ class PostgresExecutionHistoryRepository:
                 **_model_run_values(outcome.model_run),
             )
         )
+        try:
+            return await self._finish(execution_id, outcome, statement)
+        except Fenced:
+            return False  # a stale owner: nothing was written, the child stays running
+
+    async def _finish(self, execution_id: UUID, outcome: ExecutionOutcome, statement: Any) -> bool:
         async with self._db.write_tx() as session:
             result = await execute_write(session, statement, _CONSTRAINT_ERRORS)
             if result.rowcount != 1:
                 return False  # missing or already finished: this caller writes nothing more
+            checkpoint = outcome.checkpoint
+            if checkpoint is not None:
+                # Same transaction as the terminal state and the delegation: all or nothing.
+                if not await fenced(session, checkpoint):
+                    raise Fenced
+                await store_checkpoint(session, checkpoint, self._now())
             await self._resolve_attempts(session, execution_id, outcome.attempts)
+            await settle_reservations(session, execution_id, outcome.attempts, self._now())
             await execute_write(
                 session, close_unresolved_calls(execution_id, self._now()), INVOCATION_ERRORS
             )
+            await self._resolve_delegation(
+                session, execution_id, outcome.status, outcome.error_code, outcome.completed_at
+            )
+            await settle_run(session, execution_id, outcome.status, self._now())
         return True
 
     @staticmethod
@@ -318,7 +395,13 @@ class PostgresExecutionHistoryRepository:
         )
 
     async def record_attempt_started(
-        self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
+        self,
+        execution_id: UUID,
+        number: int,
+        model: ModelRef,
+        started_at: datetime,
+        *,
+        reservation: AttemptReservation | None = None,
     ) -> bool:
         async with self._db.write_tx() as session:
             # FOR SHARE: a finaliser or reconciler must wait for this announcement to commit, so an
@@ -332,6 +415,10 @@ class PostgresExecutionHistoryRepository:
             ).scalar_one_or_none()
             if status != _RUNNING:
                 return False
+            if reservation is not None and not await reserve(
+                session, execution_id, number, reservation, self._now()
+            ):
+                return False  # over the run's budget, or the run is no longer running
             values = {
                 "execution_id": execution_id,
                 "attempt_number": number,
@@ -376,7 +463,12 @@ class PostgresExecutionHistoryRepository:
         )
         reconciled = 0
         async with self._db.write_tx() as session:
+            # (1) a delegation whose child already ended is resolved from the child's own outcome
+            reconciled += await self._resolve_ended_children(session)
             for execution_id in (await session.execute(candidates)).scalars().all():
+                if await self._reconcile_unstarted(session, execution_id):
+                    reconciled += 1
+                    continue
                 rows = (
                     (
                         await session.execute(
@@ -425,8 +517,271 @@ class PostgresExecutionHistoryRepository:
                 await execute_write(
                     session, close_unresolved_calls(execution_id, self._now()), INVOCATION_ERRORS
                 )
+                if result.rowcount:  # (3) a started delegation of an interrupted child
+                    await self._resolve_delegation(
+                        session,
+                        execution_id,
+                        ExecutionRecordStatus.INTERRUPTED,
+                        ERROR_INTERRUPTED,
+                        self._now(),
+                    )
                 reconciled += int(result.rowcount)
+            await settle_ended_runs(session, self._now())  # a run follows its owner's end
         return reconciled
+
+    async def _reconcile_unstarted(self, session: Any, execution_id: UUID) -> bool:
+        """(2) A child whose handler-start mark was never stored never ran: it fails with
+        ``DELEGATION_NOT_STARTED`` and its delegation is ``not_dispatched``."""
+        state = (
+            await session.execute(
+                select(DELEGATIONS.c.state)
+                .where(DELEGATIONS.c.child_execution_id == execution_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if state != DelegationState.CREATED.value:
+            return False
+        result = await execute_write(
+            session,
+            update(EXECUTIONS)
+            .where(EXECUTIONS.c.execution_id == execution_id, EXECUTIONS.c.status == _RUNNING)
+            .values(
+                status=ExecutionRecordStatus.FAILED.value,
+                completed_at=self._now(),
+                error_code=ERROR_NOT_STARTED,
+            ),
+            _CONSTRAINT_ERRORS,
+        )
+        if not result.rowcount:
+            return False  # pragma: no cover - the row is locked and was selected as running
+        await self._resolve_delegation(
+            session, execution_id, ExecutionRecordStatus.FAILED, ERROR_NOT_STARTED, self._now()
+        )
+        return True
+
+    async def _resolve_ended_children(self, session: Any) -> int:
+        """Delegations still open although their child is terminal.
+
+        No crash of this code leaves one (the child's finish resolves its delegation); a repair
+        or an earlier writer can. Each is resolved from the child's own record."""
+        ended = (
+            (
+                await session.execute(
+                    select(
+                        DELEGATIONS.c.child_execution_id,
+                        EXECUTIONS.c.status,
+                        EXECUTIONS.c.error_code,
+                        EXECUTIONS.c.completed_at,
+                    )
+                    .join_from(
+                        DELEGATIONS,
+                        EXECUTIONS,
+                        EXECUTIONS.c.execution_id == DELEGATIONS.c.child_execution_id,
+                    )
+                    .where(DELEGATIONS.c.state != "resolved", EXECUTIONS.c.status != _RUNNING)
+                    .order_by(DELEGATIONS.c.child_execution_id)
+                    .with_for_update(of=DELEGATIONS)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        resolved = 0
+        for row in ended:
+            done = await self._resolve_delegation(
+                session,
+                row["child_execution_id"],
+                ExecutionRecordStatus(row["status"]),
+                row["error_code"],
+                row["completed_at"] if row["completed_at"] is not None else self._now(),
+            )
+            resolved += int(done)
+        return resolved
+
+    @staticmethod
+    async def _resolve_delegation(
+        session: Any,
+        child_execution_id: UUID,
+        status: ExecutionRecordStatus,
+        error_code: str | None,
+        completed_at: Any,
+    ) -> bool:
+        """Resolve the delegation of a child that has just ended (a compare-and-swap on
+        ``state <> 'resolved'``; the child's attempts and tool calls are already closed)."""
+        found = (
+            (
+                await session.execute(
+                    select(
+                        DELEGATIONS.c.parent_execution_id,
+                        DELEGATIONS.c.sequence,
+                        DELEGATIONS.c.started_at,
+                    )
+                    .where(
+                        DELEGATIONS.c.child_execution_id == child_execution_id,
+                        DELEGATIONS.c.state != "resolved",
+                    )
+                    .with_for_update()
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if found is None:
+            return False
+        attempts = tuple(
+            _attempt_from(row)
+            for row in (
+                await session.execute(
+                    select(ATTEMPTS).where(ATTEMPTS.c.execution_id == child_execution_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        calls = tuple(
+            call_from(dict(row))
+            for row in (
+                await session.execute(
+                    select(INVOCATIONS).where(INVOCATIONS.c.execution_id == child_execution_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        outcome = delegation_outcome(
+            status, started=found["started_at"] is not None, attempts=attempts, tool_calls=calls
+        )
+        result = await execute_write(
+            session,
+            update(DELEGATIONS)
+            .where(
+                DELEGATIONS.c.parent_execution_id == found["parent_execution_id"],
+                DELEGATIONS.c.sequence == found["sequence"],
+                DELEGATIONS.c.state != "resolved",
+            )
+            .values(
+                state=DelegationState.RESOLVED.value,
+                outcome=outcome.value,
+                error_code=error_code,
+                completed_at=completed_at,
+            ),
+            DELEGATION_ERRORS,
+        )
+        return bool(result.rowcount == 1)
+
+    # --- delegations (DelegationRepository) ------------------------------------------------
+
+    async def create_child(self, child: ExecutionRecord, delegation: DelegationRecord) -> bool:
+        link = child.parent
+        if (
+            child.status is not ExecutionRecordStatus.RUNNING
+            or link is None
+            or delegation.child_execution_id != child.execution_id
+            or (link.execution_id, link.sequence)
+            != (delegation.parent_execution_id, delegation.sequence)
+            or delegation.state is not DelegationState.CREATED
+        ):
+            msg = "A child needs a RUNNING record that matches its new delegation."
+            raise ValueError(msg)
+        async with self._db.write_tx() as session:
+            # FOR SHARE: the parent's finaliser or reconciler waits for this commit, so a child
+            # is never created under a parent that has already ended.
+            if not await self._lock_running(
+                session, delegation.parent_execution_id
+            ) or not await may_write(session, delegation.parent_execution_id):
+                return False
+            await self._check_links(session, delegation)
+            # One transaction: the child's only start write and its parent link, or neither.
+            await execute_write(
+                session, insert(EXECUTIONS).values(**_start_values(child)), _CONSTRAINT_ERRORS
+            )
+            await execute_write(
+                session,
+                insert(DELEGATIONS).values(**delegation_values(delegation, child.version_id)),
+                DELEGATION_ERRORS,
+            )
+        return True
+
+    async def mark_delegation_started(self, child_execution_id: UUID, started_at: datetime) -> bool:
+        async with self._db.write_tx() as session:
+            # FOR SHARE on the child: a reconciler (FOR UPDATE) and this mark cannot both win.
+            if not await self._lock_running(session, child_execution_id):
+                return False
+            result = await execute_write(
+                session,
+                update(DELEGATIONS)
+                .where(
+                    DELEGATIONS.c.child_execution_id == child_execution_id,
+                    DELEGATIONS.c.state == DelegationState.CREATED.value,
+                )
+                .values(state=DelegationState.STARTED.value, started_at=started_at),
+                DELEGATION_ERRORS,
+            )
+            return bool(result.rowcount == 1)
+
+    async def record_refusal(self, delegation: DelegationRecord) -> bool:
+        if (
+            delegation.child_execution_id is not None
+            or delegation.dispatched
+            or delegation.outcome is not DelegationOutcome.NOT_DISPATCHED
+        ):
+            msg = "A refusal has no child."
+            raise ValueError(msg)
+        async with self._db.write_tx() as session:
+            if not await self._lock_running(
+                session, delegation.parent_execution_id
+            ) or not await may_write(session, delegation.parent_execution_id):
+                return False
+            await self._check_links(session, delegation)
+            await execute_write(
+                session,
+                insert(DELEGATIONS).values(**delegation_values(delegation, None)),
+                DELEGATION_ERRORS,
+            )
+        return True
+
+    @staticmethod
+    async def _check_links(session: Any, delegation: DelegationRecord) -> None:
+        """A retry or compensation names an earlier delegation of the same parent (the foreign
+        keys are the backstop; this gives the caller a precise refusal)."""
+
+        async def find(parent: UUID, sequence: int | None) -> DelegationRecord | None:
+            if sequence is None:
+                return None
+            row = (
+                (
+                    await session.execute(
+                        select(DELEGATIONS).where(
+                            DELEGATIONS.c.parent_execution_id == parent,
+                            DELEGATIONS.c.sequence == sequence,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            return None if row is None else delegation_from(row)
+
+        if not links_consistent(
+            delegation,
+            await find(delegation.parent_execution_id, delegation.retry_of),
+            await find(
+                delegation.compensates_execution_id or delegation.parent_execution_id,
+                delegation.compensates,
+            ),
+        ):
+            msg = "A retry or compensation must name an earlier delegation of this parent."
+            raise ValueError(msg)
+
+    async def list_delegations(self, parent_execution_id: UUID) -> tuple[DelegationRecord, ...]:
+        statement = (
+            select(DELEGATIONS)
+            .where(DELEGATIONS.c.parent_execution_id == parent_execution_id)
+            .order_by(DELEGATIONS.c.sequence)
+        )
+        async with self._db.read_tx() as session:
+            rows = (await session.execute(statement)).mappings().all()
+        return tuple(delegation_from(row) for row in rows)
 
     # --- tool calls (ToolInvocationRepository) ---------------------------------------------
 
@@ -534,8 +889,16 @@ class PostgresExecutionHistoryRepository:
 
     @staticmethod
     def _select() -> Any:
-        return select(EXECUTIONS, AGENTS.c.key.label("agent_key")).join_from(
-            EXECUTIONS, AGENTS, EXECUTIONS.c.agent_id == AGENTS.c.agent_id
+        return (
+            select(
+                EXECUTIONS,
+                AGENTS.c.key.label("agent_key"),
+                DELEGATIONS.c.parent_execution_id.label("parent_execution_id"),
+                DELEGATIONS.c.sequence.label("parent_sequence"),
+                DELEGATIONS.c.depth.label("parent_depth"),
+            )
+            .join_from(EXECUTIONS, AGENTS, EXECUTIONS.c.agent_id == AGENTS.c.agent_id)
+            .outerjoin(DELEGATIONS, DELEGATIONS.c.child_execution_id == EXECUTIONS.c.execution_id)
         )
 
     async def get(self, execution_id: UUID) -> ExecutionRecord | None:
@@ -553,7 +916,12 @@ class PostgresExecutionHistoryRepository:
             .limit(query.limit)
             .offset(query.offset)
         )
-        total = select(func.count()).select_from(EXECUTIONS).where(*conditions)
+        total = (
+            select(func.count())
+            .select_from(EXECUTIONS)
+            .outerjoin(DELEGATIONS, DELEGATIONS.c.child_execution_id == EXECUTIONS.c.execution_id)
+            .where(*conditions)
+        )
         async with self._db.read_tx() as session:  # one snapshot for items and total
             rows = (await session.execute(items)).mappings().all()
             count = (await session.execute(total)).scalar_one()
@@ -572,5 +940,12 @@ class PostgresExecutionHistoryRepository:
 
     async def count_stale(self, grace: timedelta) -> int:
         statement = select(func.count()).select_from(EXECUTIONS).where(*self._stale(grace))
+        open_links = (
+            select(func.count())
+            .select_from(DELEGATIONS)
+            .join(EXECUTIONS, EXECUTIONS.c.execution_id == DELEGATIONS.c.child_execution_id)
+            .where(DELEGATIONS.c.state != "resolved", EXECUTIONS.c.status != _RUNNING)
+        )
         async with self._db.read_tx() as session:
-            return int((await session.execute(statement)).scalar_one())
+            stale = int((await session.execute(statement)).scalar_one())
+            return stale + int((await session.execute(open_links)).scalar_one())

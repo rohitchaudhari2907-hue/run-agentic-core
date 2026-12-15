@@ -256,6 +256,8 @@ Do not mark functionality as complete unless it has been implemented and verifie
 - Do not use proprietary code or confidential data from unrelated employers or clients.
 - Do not enable external telemetry containing sensitive data without explicit approval.
 - Tools may reach the network only through operator-configured named connections. Tool, agent and prompt configuration must never contain a URL, host, header value or secret; secrets are referenced by environment-variable name. Tool arguments, results and prompt text are never logged or stored in history.
+- Retries have one owner each. Model attempts are retried only by the LLM gateway, under its existing contract (ADR-0016, ADR-0017: definitive rejections may be retried, an ambiguous outcome never). Delegations are retried only by the orchestrator, and only when the delegate's handler provably never started. Tool calls are not retried. A missing record, an idempotent flag or an idempotency key alone is never sufficient evidence to replay work that may have been delivered.
+- Workflow checkpoints are the only store of execution inputs and outputs. They hold the run input and successful step outputs, are bounded, are cleared when the run closes or expires, and never appear in execution history, logs, errors or traces.
 
 ## 10. Documentation Requirements
 
@@ -316,6 +318,6 @@ Credential rules:
 
 ## 12. Current Milestone
 
-The master roadmap is docs/ROADMAP.md. It lists every milestone, its dependencies, its active branch and its verified status. Treat it as the source of truth for what is complete and for which milestone is active; the active milestone's specification is linked from its roadmap section (currently docs/specifications/005-prompt-and-tool-management.md). Setup instructions for the database are in docs/database/setup.md.
+The master roadmap is docs/ROADMAP.md. It lists every milestone, its dependencies, its active branch and its verified status. Treat it as the source of truth for what is complete and for which milestone is active; the active milestone's specification is linked from its roadmap section (currently docs/specifications/006-orchestration.md). Setup instructions for the database are in docs/database/setup.md.
 
 Do not start work that belongs to a later milestone, frontend development or live LLM integration until the active milestone is implemented and verified (section 7).

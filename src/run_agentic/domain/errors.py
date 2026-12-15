@@ -63,6 +63,90 @@ class UnsupportedRoleError(RunAgenticError):
     default_message = "The agent role is not supported."
 
 
+class OrchestrationUnavailableError(RunAgenticError):
+    """This storage backend cannot run supervisors yet: it keeps no delegations (spec 006)."""
+
+    code = "ORCHESTRATION_UNAVAILABLE"
+    default_message = "Supervisor execution is not available yet."
+
+
+# --- delegation (M6) --------------------------------------------------------------------
+
+
+class AgentDisabledError(RunAgenticError):
+    code = "AGENT_DISABLED"
+    default_message = "The agent is disabled by the operator."
+
+
+class DelegateNotPermittedError(RunAgenticError):
+    code = "DELEGATE_NOT_PERMITTED"
+    default_message = "The supervisor may not delegate to this agent."
+
+
+class DelegateNotExecutableError(RunAgenticError):
+    code = "DELEGATE_NOT_EXECUTABLE"
+    default_message = "The pinned delegate version cannot be executed."
+
+
+class DelegateDisabledError(RunAgenticError):
+    code = "DELEGATE_DISABLED"
+    default_message = "The delegate is disabled by the operator."
+
+
+class DelegateInputInvalidError(RunAgenticError):
+    code = "DELEGATE_INPUT_INVALID"
+    default_message = "The delegate input does not satisfy its input schema."
+
+
+class IdempotencyKeyReusedError(RunAgenticError):
+    code = "IDEMPOTENCY_KEY_REUSED"
+    default_message = "The idempotency key was already used with a different request."
+
+
+class ResumeError(RunAgenticError):
+    """A resume that is refused; ``execution_id`` is the run's current owner when known."""
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        details: Sequence[ErrorIssue] = (),
+        execution_id: str | None = None,
+    ) -> None:
+        super().__init__(message, details=details)
+        self.execution_id = execution_id
+
+
+class ResumeNotReadyError(ResumeError):
+    code = "RESUME_NOT_READY"
+    default_message = "The run is still running. Resume it after it has been reconciled."
+
+
+class ResumeInProgressError(ResumeError):
+    code = "RESUME_IN_PROGRESS"
+    default_message = "Another resume of this run is already running."
+
+
+class ResumeBlockedError(ResumeError):
+    code = "RESUME_BLOCKED"
+    default_message = "The run cannot be resumed safely."
+
+
+class RunAlreadyCompletedError(ResumeError):
+    code = "RUN_ALREADY_COMPLETED"
+    default_message = "The run already completed."
+
+
+class RunNotResumableError(ResumeError):
+    code = "RUN_NOT_RESUMABLE"
+    default_message = "This execution cannot be resumed."
+
+
+class DelegationLimitExceededError(RunAgenticError):
+    code = "DELEGATION_LIMIT_EXCEEDED"
+    default_message = "The delegation limit of this run was exceeded."
+
+
 class HandlerNotRegisteredError(RunAgenticError):
     code = "HANDLER_NOT_REGISTERED"
     default_message = "The Python handler is not registered."

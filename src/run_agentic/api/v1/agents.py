@@ -3,15 +3,19 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Response, status
+from fastapi.responses import JSONResponse
 
-from run_agentic.api.dependencies import RegisteredExecutorDep, RegistryServiceDep
+from run_agentic.api.dependencies import (
+    ExecutionHistoryServiceDep,
+    RegisteredExecutorDep,
+    RegistryServiceDep,
+)
 from run_agentic.api.mappers import (
-    model_run_fields,
-    prompt_reference_info,
     to_agent_response,
     to_config_input,
-    to_tool_calls,
+    to_execute_response,
+    to_run_info,
     to_version_response,
 )
 from run_agentic.api.schemas import ErrorResponse
@@ -22,6 +26,7 @@ from run_agentic.api.schemas_agents import (
     ArchiveAgentRequest,
     ArchiveAgentResponse,
     CreateDraftRequest,
+    DuplicateExecutionResponse,
     ExecuteAgentRequest,
     RegisterAgentRequest,
     RegisterAgentResponse,
@@ -32,6 +37,7 @@ from run_agentic.api.schemas_agents import (
     VersionRevisionRequest,
 )
 from run_agentic.application.agent_registry import RegisterAgentCommand
+from run_agentic.application.execute_registered_agent import DuplicateRequest
 from run_agentic.core.context import get_correlation_id, new_correlation_id
 from run_agentic.domain.agent_registry import (
     AgentLifecycleStatus,
@@ -39,7 +45,7 @@ from run_agentic.domain.agent_registry import (
     AgentRole,
     summarize,
 )
-from run_agentic.domain.json_types import thaw_json
+from run_agentic.domain.runs import KEY_PATTERN
 
 router = APIRouter(prefix="/agents", tags=["Agent Management"])
 
@@ -253,7 +259,7 @@ async def archive_version(
 
 @router.post(
     "/{agent_id}/execute",
-    response_model=AgentExecuteResponse,
+    response_model=AgentExecuteResponse | DuplicateExecutionResponse,
     summary="Execute a published agent version",
     description=(
         "Runs the highest published version, or `version` if given. Input is validated against the "
@@ -266,45 +272,45 @@ async def archive_version(
     },
 )
 async def execute_agent(
-    agent_id: AgentId, body: ExecuteAgentRequest, executor: RegisteredExecutorDep
-) -> AgentExecuteResponse:
-    report = await executor.execute(
-        agent_id,
-        body.version,
-        body.input,
-        correlation_id=get_correlation_id() or new_correlation_id(),
-    )
-    usage = report.report.result.usage
-    run = report.model_run
-    usage_body: dict[str, int] | None = {
-        "input_tokens": usage.input_tokens,
-        "output_tokens": usage.output_tokens,
-        "total_tokens": usage.total_tokens,
-    }
-    if run is not None:
-        usage_body = (
-            {
-                "input_tokens": run.usage.input_tokens or 0,
-                "output_tokens": run.usage.output_tokens or 0,
-                "total_tokens": (run.usage.input_tokens or 0) + (run.usage.output_tokens or 0),
-            }
-            if run.usage.known
-            else None
-        )
-    return AgentExecuteResponse(
-        execution_id=report.report.context.execution_id,
-        correlation_id=report.report.context.correlation_id,
-        agent_id=report.agent.agent_id,
-        agent_key=report.agent.key,
-        version=report.version.number,
-        version_id=report.version.version_id,
-        status=report.report.result.status,
-        output=thaw_json(report.output),
-        duration_ms=round(report.duration_ms, 3),
-        usage=usage_body,
-        prompt=prompt_reference_info(
-            report.agent.runtime_type, report.version.config.runtime_config
+    agent_id: AgentId,
+    body: ExecuteAgentRequest,
+    executor: RegisteredExecutorDep,
+    history: ExecutionHistoryServiceDep,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            pattern=KEY_PATTERN,
+            description=(
+                "Optional, 8 to 128 characters of `A-Za-z0-9._-`. The same key and request "
+                "returns the original execution's ID and status (200, `duplicate: true`) and "
+                "starts nothing; the same key with another request is 409 "
+                "`IDEMPOTENCY_KEY_REUSED`. The key is scoped to this agent and remembered for "
+                "`RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS`. It does **not** make a tool "
+                "or any external system ignore a repeat."
+            ),
         ),
-        tool_calls=to_tool_calls(report.tool_calls),
-        **model_run_fields(run),
+    ] = None,
+) -> AgentExecuteResponse | JSONResponse:
+    try:
+        report = await executor.execute(
+            agent_id,
+            body.version,
+            body.input,
+            correlation_id=get_correlation_id() or new_correlation_id(),
+            idempotency_key=idempotency_key,
+        )
+    except DuplicateRequest as duplicate:
+        original = duplicate.original
+        assert original.execution_id is not None  # noqa: S101 - a duplicate names its original
+        return JSONResponse(
+            DuplicateExecutionResponse(
+                execution_id=original.execution_id,
+                status=original.status,
+                run=to_run_info(original.run),
+            ).model_dump(mode="json"),
+            headers={"Idempotency-Replayed": "true"},
+        )
+    return to_execute_response(
+        report, await history.get_run(UUID(report.report.context.execution_id))
     )

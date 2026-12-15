@@ -24,6 +24,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DB_IDENTIFIER_PATTERN: Final = r"^[a-z_][a-z0-9_]{0,62}$"
 _DB_IDENTIFIER: Final = re.compile(DB_IDENTIFIER_PATTERN)
+# Mirrors run_agentic.domain.agent_registry.AGENT_KEY_PATTERN (core may not import the domain).
+_AGENT_KEY: Final = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
 SUPERUSER_ROLE_NAME: Final = "postgres"
 
 DbIdentifier = Annotated[str, StringConstraints(pattern=DB_IDENTIFIER_PATTERN)]
@@ -145,6 +147,60 @@ class Settings(_SecretSafeSettings):
         description="Worker threads for large schema validations (slots held until work ends).",
     )
 
+    # --- M6 orchestration -------------------------------------------------------------------
+    disabled_agents: str = Field(
+        default="",
+        description=(
+            "Comma-separated agent keys the operator has disabled: every execution of them is "
+            "refused, direct or delegated, at every version. Read at startup."
+        ),
+    )
+    orchestration_max_delegations: int = Field(
+        default=16, ge=1, le=64, description="Children one supervisor run may create."
+    )
+    orchestration_max_parallel_branches: int = Field(
+        default=4, ge=1, le=16, description="Delegations one supervisor may have running at once."
+    )
+    orchestration_max_cost_per_run_usd: str | None = Field(
+        default=None,
+        pattern=r"^\d{1,6}(\.\d{1,6})?$",
+        description="Cost cap shared by all model attempts of one supervisor run; unset: none.",
+    )
+    orchestration_max_step_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=3,
+        description=(
+            "The most attempts a workflow step may make, whatever it asks for. 1 switches "
+            "delegation retries off. Only a delegation whose handler provably never started "
+            "is ever retried."
+        ),
+    )
+    orchestration_checkpoint_retention_seconds: int = Field(
+        default=86400,
+        ge=60,
+        le=604800,
+        description=(
+            "How long after its creation a resumable workflow run keeps its checkpoints. Fixed "
+            "when the run is created; a resume does not extend it. At most 7 days."
+        ),
+    )
+    idempotency_retention_seconds: int = Field(
+        default=86400,
+        ge=60,
+        le=604800,
+        description=(
+            "How long after its creation an Idempotency-Key is remembered. After that the key is "
+            "new and reusing it starts a new run. At most 7 days."
+        ),
+    )
+    orchestration_max_depth: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="Delegation levels a supervisor may have when it is published.",
+    )
+
     # --- M3 persistence ---------------------------------------------------------------------
     repository_backend: Literal["memory", "postgresql"] = Field(
         default="memory",
@@ -231,6 +287,19 @@ class Settings(_SecretSafeSettings):
             msg = "RUN_AGENTIC_TOOLS_ENABLED_KINDS supports only: python, rest, mcp."
             raise ValueError(msg)
         return ",".join(kinds)
+
+    @field_validator("disabled_agents")
+    @classmethod
+    def _agent_keys(cls, value: str) -> str:
+        keys = [item.strip() for item in value.split(",") if item.strip()]
+        if not all(_AGENT_KEY.fullmatch(key) for key in keys):
+            msg = "RUN_AGENTIC_DISABLED_AGENTS must be a comma-separated list of agent keys."
+            raise ValueError(msg)
+        return ",".join(keys)
+
+    @property
+    def disabled_agent_keys(self) -> frozenset[str]:
+        return frozenset(self.disabled_agents.split(",")) if self.disabled_agents else frozenset()
 
     @property
     def enabled_tool_kinds(self) -> frozenset[str]:

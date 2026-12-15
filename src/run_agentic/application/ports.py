@@ -17,6 +17,7 @@ from run_agentic.domain.agent_registry import (
     ResolvedAgentVersion,
 )
 from run_agentic.domain.agents import AgentDefinition, AgentInput, AgentResult, ExecutionContext
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.errors import ErrorIssue
 from run_agentic.domain.executions import ExecutionOutcome, ExecutionQuery, ExecutionRecord
 from run_agentic.domain.json_types import JsonObject, JsonValue
@@ -34,6 +35,15 @@ from run_agentic.domain.prompts import (
     PromptSnapshot,
     PromptSummary,
     PromptVersion,
+)
+from run_agentic.domain.runs import (
+    AttemptReservation,
+    NewRun,
+    RequestClaim,
+    ResumeClaim,
+    RootStart,
+    RunCheckpoints,
+    RunRecord,
 )
 from run_agentic.domain.tools import (
     Tool,
@@ -200,6 +210,10 @@ class AgentRepository(Protocol):
     ) -> AgentSnapshot:
         """Archive the agent and all its non-archived versions atomically."""
 
+    async def find_version(self, key: str, number: int) -> ResolvedAgentVersion | None:
+        """The exact version of the agent with ``key``, in any lifecycle state, or ``None``."""
+        ...
+
     async def resolve_executable(self, agent_id: UUID, number: int | None) -> ResolvedAgentVersion:
         """Select the version to execute from one consistent snapshot.
 
@@ -235,7 +249,13 @@ class ExecutionHistoryRepository(Protocol):
         """
 
     async def record_attempt_started(
-        self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
+        self,
+        execution_id: UUID,
+        number: int,
+        model: ModelRef,
+        started_at: datetime,
+        *,
+        reservation: AttemptReservation | None = None,
     ) -> bool:
         """Durably announce, **before the provider is called**, that attempt ``number`` is about
         to be dispatched (state ``in_flight``). Own short transaction; idempotent per attempt.
@@ -244,6 +264,9 @@ class ExecutionHistoryRepository(Protocol):
         reconciled): the caller must then not dispatch. After this returns ``True`` and the
         process dies, history still shows that a call *may* have been sent: it is resolved as
         ``outcome_unknown`` by reconciliation, never as "not dispatched" and never replayed.
+
+        A ``reservation`` (a resumable run's tree budget) is stored in the same atomic step, with
+        the run locked. ``False`` also if it would exceed the run's budget: nothing is sent.
         """
 
     async def get_attempts(self, execution_id: UUID) -> tuple[AttemptRecord, ...]:
@@ -264,6 +287,95 @@ class ExecutionHistoryRepository(Protocol):
         One conditional, idempotent, repeatable operation that is safe to run from several
         processes at once. It never re-runs an agent and never fabricates a result.
         """
+
+
+class DelegationRepository(Protocol):
+    """Parent/child records of supervisor runs (M6). Only the in-memory adapter exists so far;
+    without one, supervisor execution is refused.
+
+    A child's ``record_finished`` (:class:`ExecutionHistoryRepository`) also resolves its
+    delegation, in the same atomic step.
+    """
+
+    async def create_child(self, child: ExecutionRecord, delegation: DelegationRecord) -> bool:
+        """Store the RUNNING child record and its parent link as **one** atomic step.
+
+        This is the child's only start write. ``False`` if the parent is no longer running.
+        """
+        ...
+
+    async def mark_delegation_started(self, child_execution_id: UUID, started_at: datetime) -> bool:
+        """Committed before the delegate's handler is invoked. ``False``: do not invoke it."""
+        ...
+
+    async def record_refusal(self, delegation: DelegationRecord) -> bool:
+        """A delegation refused before any child existed. ``False`` if the parent ended."""
+        ...
+
+    async def list_delegations(self, parent_execution_id: UUID) -> tuple[DelegationRecord, ...]:
+        """In call order."""
+        ...
+
+
+class RunRepository(Protocol):
+    """Durable workflow runs, checkpoints, request keys and budget reservations (M6 Phase 6).
+
+    Implemented by the history adapters, because the writes that matter are atomic with history:
+    the first root execution record, its run and its request key are one step; a child's terminal
+    state, its delegation and its step checkpoint are one step (``ExecutionOutcome.checkpoint``);
+    the end of a root execution and the state of its run are one step. Payloads (the run input and
+    step outputs) are only ever read back by :meth:`load_checkpoints`.
+    """
+
+    async def start_root(
+        self,
+        record: ExecutionRecord,
+        *,
+        run: NewRun | None = None,
+        request: RequestClaim | None = None,
+    ) -> RootStart:
+        """Store a new RUNNING root record, atomically with its run and its request key.
+
+        With a ``request``: the same scoped key and fingerprint, whatever the original's status,
+        returns ``DUPLICATE`` with the original execution (nothing is stored); the same key with
+        another fingerprint returns ``CONFLICT``; an expired key (whose original is no longer
+        running) is taken over. Exactly one of any number of simultaneous first requests is
+        ``NEW``.
+        """
+        ...
+
+    async def get_run(self, run_id: UUID) -> RunRecord | None: ...
+
+    async def run_of(self, execution_id: UUID) -> RunRecord | None:
+        """The run a root execution (original or resume) belongs to, if any."""
+        ...
+
+    async def claim_resume(
+        self, run_id: UUID, record: ExecutionRecord, now: datetime
+    ) -> ResumeClaim:
+        """One compare-and-swap: ``suspended`` -> ``running``, fencing + 1, the new owner record
+        stored. Exactly one caller wins; the others are told why not."""
+        ...
+
+    async def load_checkpoints(self, run_id: UUID) -> RunCheckpoints: ...
+
+    async def reservations(self, run_id: UUID) -> Mapping[tuple[str, int], int]:
+        """The durable budget reservations of a run, by ``(execution_id, attempt_number)``."""
+        ...
+
+    async def expire_runs(self) -> int:
+        """Cleanup: runs past their expiry that are not running become ``expired`` and their
+        checkpoint payloads are set to ``NULL``. Returns how many runs changed."""
+        ...
+
+    async def roots(self, run_id: UUID) -> tuple[UUID, ...]:
+        """The run's root executions (the original, then each resume), oldest first."""
+        ...
+
+    async def block_run(self, run_id: UUID) -> bool:
+        """``suspended`` -> ``blocked`` (final) with the checkpoint payloads cleared, for a run
+        whose required step output cannot be recovered. ``False`` if it was not suspended."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

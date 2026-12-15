@@ -101,7 +101,9 @@ def main(
         settings = settings or Settings()
         bundle = persistence or build_persistence(settings)
         use_case = ReconcileStaleExecutionsUseCase(
-            bundle.history, default_grace_seconds=settings.execution_recovery_grace_seconds
+            bundle.history,
+            default_grace_seconds=settings.execution_recovery_grace_seconds,
+            runs=bundle.runs,
         )
         report = _run(
             _reconcile(bundle, use_case, dry_run=args.dry_run, grace_seconds=args.grace_seconds)
@@ -122,4 +124,8 @@ def main(
             f"marked {report.reconciled} stale execution(s) interrupted "
             f"(grace {report.grace_seconds:g}s). Outcome of those runs is unknown; none was re-run."
         )
+        if report.expired_runs:
+            print(
+                f"expired {report.expired_runs} resumable run(s); their checkpoints were cleared."
+            )
     return 0

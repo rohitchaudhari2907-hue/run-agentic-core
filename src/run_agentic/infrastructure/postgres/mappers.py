@@ -11,10 +11,11 @@ from typing import Any
 from uuid import UUID
 
 from run_agentic.domain.agent_registry import (
-    TOOLS_CONFIG_SCHEMA_VERSION,
+    DELEGATES_CONFIG_SCHEMA_VERSION,
     Agent,
     AgentConfig,
     AgentLifecycleStatus,
+    AgentRef,
     AgentRole,
     AgentVersion,
     ExecutionConfig,
@@ -48,9 +49,11 @@ def agent_values(agent: Agent) -> dict[str, Any]:
 
 
 def config_document(config: AgentConfig) -> dict[str, Any]:
-    # ``tools`` is written only when present, so other documents are unchanged since v0.4.0.
+    # ``tools`` and ``delegates`` are written only when present, so other documents are unchanged.
     tools = [{"key": pin.key, "version": pin.version} for pin in config.tools]
-    return ({"tools": tools} if tools else {}) | {
+    delegates = [{"key": pin.key, "version": pin.version} for pin in config.delegates]
+    pins = ({"tools": tools} if tools else {}) | ({"delegates": delegates} if delegates else {})
+    return pins | {
         "input_schema": thaw_json(config.input_schema),
         "output_schema": thaw_json(config.output_schema),
         "runtime_config": thaw_json(config.runtime_config),
@@ -107,7 +110,7 @@ def _as_uuid(value: UUID | str) -> UUID:
 
 
 def config_from(row: Mapping[str, Any]) -> AgentConfig:
-    if row["config_schema_version"] > TOOLS_CONFIG_SCHEMA_VERSION:
+    if row["config_schema_version"] > DELEGATES_CONFIG_SCHEMA_VERSION:
         # Written by a newer release; never guess how to read it.
         raise PersistenceError
     document = row["config"]
@@ -122,6 +125,9 @@ def config_from(row: Mapping[str, Any]) -> AgentConfig:
             execution=ExecutionConfig(timeout_seconds=execution.get("timeout_seconds")),
             config_schema_version=row["config_schema_version"],
             tools=tuple(ToolRef(t["key"], t["version"]) for t in document.get("tools", ())),
+            delegates=tuple(
+                AgentRef(d["key"], d["version"]) for d in document.get("delegates", ())
+            ),
         )
     except (InvalidAgentConfigurationError, KeyError, TypeError, AttributeError):
         raise PersistenceError from None

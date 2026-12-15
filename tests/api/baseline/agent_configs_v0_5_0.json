@@ -1,0 +1,110 @@
+{
+ "mock": {
+  "display_name": "Echo",
+  "description": "Plain mock agent",
+  "display_name_folded": "echo",
+  "description_folded": "plain mock agent",
+  "config_schema_version": 1,
+  "config": {
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 50
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "output_schema": {
+    "type": "object"
+   },
+   "runtime_config": {},
+   "execution": {
+    "timeout_seconds": null
+   }
+  }
+ },
+ "python_with_tools": {
+  "display_name": "Sum",
+  "description": "Calls a tool",
+  "display_name_folded": "sum",
+  "description_folded": "calls a tool",
+  "config_schema_version": 2,
+  "config": {
+   "tools": [
+    {
+     "key": "add-numbers",
+     "version": 1
+    }
+   ],
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 50
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "output_schema": {
+    "type": "object"
+   },
+   "runtime_config": {
+    "handler": "sum-with-tool"
+   },
+   "execution": {
+    "timeout_seconds": 5.0
+   }
+  }
+ },
+ "llm_with_prompt": {
+  "display_name": "Refunds",
+  "description": "Pins a prompt",
+  "display_name_folded": "refunds",
+  "description_folded": "pins a prompt",
+  "config_schema_version": 1,
+  "config": {
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 50
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "output_schema": {
+    "type": "object"
+   },
+   "runtime_config": {
+    "llm_config_version": 1,
+    "model": {
+     "provider": "fake",
+     "model": "echo"
+    },
+    "prompt": {
+     "key": "refund-policy",
+     "version": 1,
+     "variables": {
+      "tone": "formal"
+     }
+    }
+   },
+   "execution": {
+    "timeout_seconds": null
+   }
+  }
+ }
+}

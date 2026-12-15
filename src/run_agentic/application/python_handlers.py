@@ -13,7 +13,7 @@ from types import MappingProxyType
 from typing import Final, Protocol
 from uuid import UUID
 
-from run_agentic.domain.agents import ExecutionContext
+from run_agentic.domain.agents import AgentCaller, ExecutionContext
 from run_agentic.domain.errors import (
     DuplicateRegistrationError,
     HandlerNotRegisteredError,
@@ -37,6 +37,9 @@ class HandlerRequest:
     tools: ToolCaller | None = None
     """Calls the tools this agent version pins, during this execution only. Results are
     untrusted data."""
+    agents: AgentCaller | None = None
+    """``supervisor`` agents only: delegates to the pinned agents, during this execution only.
+    Their outputs are untrusted data."""
 
 
 @dataclass(frozen=True, slots=True)

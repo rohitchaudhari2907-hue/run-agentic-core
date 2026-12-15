@@ -6,22 +6,38 @@ from run_agentic.api.schemas import UsageModel
 from run_agentic.api.schemas_agents import (
     AgentConfigRequest,
     AgentConfigResponse,
+    AgentExecuteResponse,
     AgentResponse,
     CostInfo,
+    DelegatePinModel,
+    DelegationResponse,
     ExecutionConfigResponse,
     ModelInfo,
     PromptReferenceInfo,
+    RunInfo,
     ToolCallResponse,
     ToolPinModel,
     VersionResponse,
 )
-from run_agentic.api.schemas_executions import AttemptResponse, ExecutionResponse
+from run_agentic.api.schemas_executions import (
+    AttemptResponse,
+    ExecutionResponse,
+    ParentResponse,
+)
 from run_agentic.application.agent_registry import AgentConfigInput
+from run_agentic.application.execute_registered_agent import RegisteredExecutionReport
 from run_agentic.application.llm_config import micros_to_usd
-from run_agentic.domain.agent_registry import AgentConfig, AgentSummary, AgentVersion
+from run_agentic.domain.agent_registry import (
+    AgentConfig,
+    AgentRef,
+    AgentSummary,
+    AgentVersion,
+)
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.executions import ExecutionRecord
 from run_agentic.domain.json_types import thaw_json
 from run_agentic.domain.llm import AttemptRecord, ModelRunSummary
+from run_agentic.domain.runs import RunRecord
 from run_agentic.domain.tools import ToolInvocationRecord, ToolRef
 
 
@@ -34,6 +50,7 @@ def to_config_input(config: AgentConfigRequest) -> AgentConfigInput:
         runtime_config=config.runtime_config,
         timeout_seconds=config.execution.timeout_seconds,
         tools=tuple(ToolRef(pin.key, pin.version) for pin in config.tools),
+        delegates=tuple(AgentRef(pin.key, pin.version) for pin in config.delegates),
     )
 
 
@@ -47,6 +64,7 @@ def to_config_response(config: AgentConfig) -> AgentConfigResponse:
         runtime_config=thaw_json(config.runtime_config),
         execution=ExecutionConfigResponse(timeout_seconds=config.execution.timeout_seconds),
         tools=[ToolPinModel(key=pin.key, version=pin.version) for pin in config.tools],
+        delegates=[DelegatePinModel(key=pin.key, version=pin.version) for pin in config.delegates],
     )
 
 
@@ -140,6 +158,8 @@ def to_execution_response(
     record: ExecutionRecord,
     attempts: tuple[AttemptRecord, ...] | None = None,
     tool_calls: tuple[ToolInvocationRecord, ...] = (),
+    delegations: tuple[DelegationRecord, ...] = (),
+    run: RunRecord | None = None,
 ) -> ExecutionResponse:
     usage = record.usage
     return ExecutionResponse(
@@ -166,8 +186,56 @@ def to_execution_response(
         error_code=record.error_code,
         attempts=None if not attempts else [to_attempt_response(a) for a in attempts],
         tool_calls=to_tool_calls(tool_calls),
+        parent=(
+            None
+            if record.parent is None
+            else ParentResponse(
+                execution_id=record.parent.execution_id,
+                sequence=record.parent.sequence,
+                depth=record.parent.depth,
+            )
+        ),
+        delegations=to_delegations(delegations),
+        run=to_run_info(run),
         **model_run_fields(record.model_run),
     )
+
+
+def to_run_info(run: RunRecord | None, reused: tuple[str, ...] | None = None) -> RunInfo | None:
+    if run is None:
+        return None
+    return RunInfo(
+        run_id=run.run_id,
+        state=run.state,
+        ordinal=run.ordinal,
+        resumed_from=run.resumed_from,
+        reused_steps=None if reused is None else list(reused),
+    )
+
+
+def to_delegations(records: tuple[DelegationRecord, ...]) -> list[DelegationResponse] | None:
+    if not records:
+        return None
+    return [
+        DelegationResponse(
+            sequence=r.sequence,
+            step=r.step,
+            agent_key=r.agent_key,
+            version=r.version,
+            child_execution_id=r.child_execution_id,
+            dispatched=r.dispatched,
+            outcome=r.outcome,
+            error_code=r.error_code,
+            created_at=r.created_at,
+            completed_at=r.completed_at,
+            mode=r.mode,
+            attempt=r.attempt,
+            retry_of=r.retry_of,
+            compensates=r.compensates,
+            compensates_execution_id=r.compensates_execution_id,
+        )
+        for r in records
+    ]
 
 
 def prompt_reference_info(
@@ -208,3 +276,46 @@ def model_run_fields(run: ModelRunSummary | None) -> dict[str, object]:
         "attempt_count": run.attempt_count,
         "cost": cost,
     }
+
+
+def to_execute_response(
+    report: RegisteredExecutionReport, run: RunRecord | None = None
+) -> AgentExecuteResponse:
+    """The body of a finished execution or resume (never more than the run returned)."""
+    usage = report.report.result.usage
+    summary = report.model_run
+    usage_body: dict[str, int] | None = {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "total_tokens": usage.total_tokens,
+    }
+    if summary is not None:
+        usage_body = (
+            {
+                "input_tokens": summary.usage.input_tokens or 0,
+                "output_tokens": summary.usage.output_tokens or 0,
+                "total_tokens": (summary.usage.input_tokens or 0)
+                + (summary.usage.output_tokens or 0),
+            }
+            if summary.usage.known
+            else None
+        )
+    return AgentExecuteResponse(
+        execution_id=report.report.context.execution_id,
+        correlation_id=report.report.context.correlation_id,
+        agent_id=report.agent.agent_id,
+        agent_key=report.agent.key,
+        version=report.version.number,
+        version_id=report.version.version_id,
+        status=report.report.result.status,
+        output=thaw_json(report.output),
+        duration_ms=round(report.duration_ms, 3),
+        usage=usage_body,
+        prompt=prompt_reference_info(
+            report.agent.runtime_type, report.version.config.runtime_config
+        ),
+        tool_calls=to_tool_calls(report.tool_calls),
+        delegations=to_delegations(report.delegations),
+        run=to_run_info(run, report.reused_steps if report.resumed else None),
+        **model_run_fields(summary),
+    )

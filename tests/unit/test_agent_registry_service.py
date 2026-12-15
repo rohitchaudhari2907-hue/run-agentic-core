@@ -12,7 +12,7 @@ from support.wiring import (
     python_command,
 )
 
-from run_agentic.application.agent_registry import RegisterAgentCommand
+from run_agentic.application.agent_registry import AgentRegistryService, RegisterAgentCommand
 from run_agentic.domain.agent_registry import AgentLifecycleStatus, AgentQuery, AgentRole
 from run_agentic.domain.errors import (
     AgentArchivedError,
@@ -28,6 +28,7 @@ from run_agentic.domain.errors import (
     VersionConflictError,
     VersionImmutableError,
 )
+from run_agentic.infrastructure.json_schema_validator import JsonSchemaValidatorAdapter
 
 S = AgentLifecycleStatus
 
@@ -71,12 +72,20 @@ async def test_unsupported_runtime_rejected(stack: Stack) -> None:
 
 
 @pytest.mark.parametrize("role", [AgentRole.SUPERVISOR, AgentRole.SPECIALIST])
-async def test_only_standalone_role_supported(stack: Stack, role: AgentRole) -> None:
+async def test_a_service_may_restrict_the_supported_roles(stack: Stack, role: AgentRole) -> None:
+    restricted = AgentRegistryService(
+        stack.repository,
+        stack.factory,
+        JsonSchemaValidatorAdapter(),
+        max_timeout_seconds=5.0,
+        supported_roles=frozenset({AgentRole.STANDALONE}),
+    )
     command = RegisterAgentCommand("role-agent", "python", role, config_input())
     with pytest.raises(UnsupportedRoleError) as info:
-        await stack.registry.register(command)
+        await restricted.register(command)
     assert info.value.code == "UNSUPPORTED_ROLE"
-    assert stack.registry.supported_roles == (AgentRole.STANDALONE,)
+    assert restricted.supported_roles == (AgentRole.STANDALONE,)
+    assert set(stack.registry.supported_roles) == set(AgentRole)
 
 
 async def test_unregistered_handler_rejected_with_prefixed_location(stack: Stack) -> None:

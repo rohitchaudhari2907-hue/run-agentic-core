@@ -158,7 +158,10 @@ def test_known_zero_and_absent_usage_are_stored_differently(
     with owner_connection.begin():
         owner_connection.execute(
             text(
-                "TRUNCATE run_core.tool_invocations, "
+                "TRUNCATE "
+                "run_core.run_budget_reservations, run_core.workflow_checkpoints, "
+                "run_core.workflow_run_executions, run_core.workflow_runs, "
+                "run_core.execution_requests, run_core.agent_delegations, run_core.tool_invocations, "
                 "run_core.agent_execution_attempts, run_core.agent_executions, "
                 "run_core.agent_versions, run_core.agents"
             )

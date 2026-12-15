@@ -10,7 +10,7 @@ Run every command from the repository root. `run_agentic_db` is the development 
 | Migrations (`alembic`) | `.env.migrations` or `RUN_AGENTIC_MIGRATION_*` | `run_agentic_migrator` (then `SET ROLE` owner) | `RUN_AGENTIC_MIGRATION_DATABASE_NAME` |
 | Tests and the demo | `.env.test` or `RUN_AGENTIC_TEST_DB_*` | `run_agentic_test_app` / `_migrator` | `run_agentic_test` only |
 
-The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0003`, but it cannot know whether you meant the development or the test database.
+The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0006`, but it cannot know whether you meant the development or the test database.
 
 ## Start, check, reconcile
 
@@ -35,6 +35,32 @@ Revision `0002` adds nullable columns to `agent_executions`, widens the token CH
 Rollback: restore the backup into a new database, then start the old build. `alembic downgrade 0001` exists but is destructive (attempt history and the usage of failed runs are lost) and is refused anywhere except a disposable `_test` database. `run_agentic_db` has **not** been migrated by this milestone work; that remains an explicit operator step.
 
 A process that died with a model call outstanding leaves an `in_flight` attempt on a `running` execution; `reconcile-executions` (also run at startup) resolves it as `outcome_unknown` and the execution as `interrupted`. Nothing is replayed.
+
+## Upgrading to revision 0006 (M6 Phase 6)
+
+Revision `0006` adds five tables and **one column pair to `agent_delegations`** (`compensates_execution_id` and the generated `compensates_parent`, so a compensation after a resume can name a step an earlier execution completed; no existing row changes and every existing link still validates). The guarded downgrade removes only the delegation records that name another parent. The tables are: `workflow_runs`, `workflow_run_executions`, `workflow_checkpoints`, `execution_requests` and `run_budget_reservations` (with two trigger functions that keep identity columns, closed runs and cleared checkpoints from being rewritten). Rows written under `0004` and `0005` are untouched; a supervisor execution from before the upgrade simply has no run and cannot be resumed. The runtime role gets `SELECT, INSERT, UPDATE` on the new tables and no `DELETE`. This build refuses to start on `0005` (`DATABASE_SCHEMA_INCOMPATIBLE`) and the previous build refuses `0006`: stop the application, back up as the owner role, `uv run alembic upgrade head` with the migration role, start the new build, check `GET /api/v1/health/ready`. The downgrade is destructive (runs, checkpoints, request keys and reservations are lost) and runs on the disposable test database only. `run_agentic_db` has not been upgraded.
+
+**Cleanup, and what happens to expired data.**
+
+- *Checkpoints.* A run closes (`completed`, `failed`, `blocked`) with its payloads set to `NULL` in the same transaction. A `suspended` run is kept until its expiry (fixed at creation: `RUN_AGENTIC_ORCHESTRATION_CHECKPOINT_RETENTION_SECONDS`, default 86400); then `reconcile-executions` (and the startup pass, after reconciliation) marks it `expired` and sets its payloads to `NULL`. A resume of an expired run is refused even if no cleanup has run. Run the command from a scheduled task if expired bytes must not wait for the next restart. Clearing is logical: write-ahead log, dead tuples and backups may still hold the bytes (the row remains with its size and times, never its content).
+- *Request keys.* `execution_requests` holds only hashes. After `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS` a key is treated as new, **whether or not the old row has been purged**: when the key is reused the existing row is taken over in the same transaction that creates the new execution (updated, not duplicated; never while the original is `running`), for the same request or a different one. The runtime role cannot delete, so unused expired rows stay until the owner role purges them, for example (as the owner role, on the database you are cleaning, after taking a backup):
+
+  ```sql
+  DELETE FROM run_core.execution_requests WHERE expires_at < now() - interval '7 days';
+  ```
+
+  Dropping an expired row only means that a repeat of that very request is treated as new. Closed `workflow_runs`, `workflow_run_executions` and `run_budget_reservations` rows are history and are kept.
+- A run left `running` by a crash is closed by reconciliation (suspended, or blocked when a step started without a confirmed success) and then follows the rules above.
+
+## Upgrading to revision 0005 (M6 Phase 5)
+
+Revision `0005` adds four columns to `agent_delegations` (`attempt`, `retry_of`, `mode`, `compensates`), backfills existing rows (attempt 1, forward, no links), adds same-parent foreign keys and checks, and replaces the trigger function so the new columns are immutable. No other table changes. This build refuses to start on `0004` (`DATABASE_SCHEMA_INCOMPATIBLE`) and the previous build refuses `0005`: stop the application, back up as the owner role, `uv run alembic upgrade head` with the migration role, start the new build, check `GET /api/v1/health/ready`. The downgrade is destructive (it drops the columns) and runs on the disposable test database only. `run_agentic_db` has not been upgraded.
+
+## Upgrading to revision 0004 (M6 Phase 4)
+
+Revision `0004` only adds the table `agent_delegations` (and its trigger function) with `SELECT, INSERT, UPDATE` for the runtime role; no existing row changes and nothing is backfilled, so executions made before the upgrade simply have no parent. This build refuses to start on `0003` (`DATABASE_SCHEMA_INCOMPATIBLE`) and v0.5.0 refuses `0004`: stop the application, back up as the owner role, `uv run alembic upgrade head` with the migration role, start the new build, check `GET /api/v1/health/ready`. `run_agentic_db` has not been upgraded.
+
+Rollback: restore the backup into a new database. `alembic downgrade 0003` drops every delegation record (executions keep their rows but lose their parent link) and is refused anywhere except a disposable `_test` database that carries the marker. After a crash, `reconcile-executions` (also run at startup) resolves each open delegation: from the child's status when the child already ended; `not_dispatched` when it never started; `outcome_unknown` when it had started. Nothing is replayed.
 
 ## Upgrading to revision 0003 (M5)
 
@@ -61,7 +87,7 @@ Troubleshooting: `LLM_ROUTE_NOT_ALLOWED` (409) means the provider or model left 
 ## The M4 demonstration (test database or memory)
 
 ```powershell
-.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0003
+.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0005
 .venv\Scripts\python.exe scripts\demo\m4_demo.py --backend memory     # no database; skips the restart step
 ```
 

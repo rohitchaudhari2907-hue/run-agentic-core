@@ -1,4 +1,5 @@
-"""Bounded in-memory :class:`ExecutionHistoryRepository` and :class:`ToolInvocationRepository`.
+"""Bounded in-memory :class:`ExecutionHistoryRepository`, :class:`ToolInvocationRepository` and
+:class:`DelegationRepository`.
 
 Tool invocation records live with their execution: they are refused once it has stopped running,
 closed as ``outcome_unknown`` when it is finalised or reconciled, and evicted with it.
@@ -6,6 +7,10 @@ closed as ``outcome_unknown`` when it is finalised or reconciled, and evicted wi
 **Data is lost when the process stops and is not shared between processes.** It exists for tests,
 demonstrations and memory mode; PostgreSQL (M3, later phases) provides the durable adapter that
 passes the same contract suite (``tests/contract/execution_history_contract.py``).
+
+Delegations (M6) live with their **parent** execution. A child record and its parent link are
+stored in one step, and the step that finishes a child also resolves its delegation. A child is an
+ordinary record for capacity purposes, so either side can be evicted once it is terminal.
 
 Capacity policy
 ---------------
@@ -30,6 +35,13 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from run_agentic.domain.agent_registry import Page, utc_now
+from run_agentic.domain.delegation import (
+    ERROR_NOT_STARTED,
+    DelegationRecord,
+    DelegationState,
+    delegation_outcome,
+    links_consistent,
+)
 from run_agentic.domain.errors import (
     ExecutionHistoryCapacityError,
     ExecutionIdConflictError,
@@ -43,17 +55,19 @@ from run_agentic.domain.executions import (
     page_of,
 )
 from run_agentic.domain.llm import AttemptOutcome, AttemptRecord, ModelRef, close_unresolved
+from run_agentic.domain.runs import AttemptReservation
 from run_agentic.domain.tools import (
     InvocationOutcome,
     ToolInvocationRecord,
     close_unresolved_call,
 )
+from run_agentic.infrastructure.in_memory_runs import InMemoryRuns
 
 DEFAULT_CAPACITY = 1000
 DEFAULT_PRESSURE_GRACE = timedelta(seconds=300)
 
 
-class InMemoryExecutionHistory:
+class InMemoryExecutionHistory(InMemoryRuns):
     def __init__(
         self,
         *,
@@ -70,7 +84,9 @@ class InMemoryExecutionHistory:
         self._records: OrderedDict[UUID, ExecutionRecord] = OrderedDict()
         self._attempts: dict[UUID, dict[int, AttemptRecord]] = {}
         self._tool_calls: dict[UUID, dict[int, ToolInvocationRecord]] = {}
+        self._delegations: dict[UUID, dict[int, DelegationRecord]] = {}  # by parent
         self._evicted = 0
+        self._init_runs()
 
     # --- introspection (tests, diagnostics) -------------------------------------------------
 
@@ -98,6 +114,7 @@ class InMemoryExecutionHistory:
                 del self._records[execution_id]
                 self._attempts.pop(execution_id, None)
                 self._tool_calls.pop(execution_id, None)
+                self._delegations.pop(execution_id, None)
                 self._evicted += 1
                 return True
         return False
@@ -127,7 +144,12 @@ class InMemoryExecutionHistory:
         record = self._records.get(execution_id)
         if record is None or not record.is_running:
             return False
+        if outcome.checkpoint is not None and not self._fenced(outcome.checkpoint, execution_id):
+            return False  # a stale owner writes nothing: the child stays running
         self._records[execution_id] = record.finish(outcome)  # keeps the record's position
+        if outcome.checkpoint is not None:
+            self._store_checkpoint(outcome.checkpoint)  # the same step as the terminal state
+        self._settle_reservations(execution_id, outcome.attempts)
         stored = self._attempts.setdefault(execution_id, {})
         for attempt in outcome.attempts:  # only the compare-and-swap winner reaches this point
             stored[attempt.number] = attempt
@@ -136,7 +158,115 @@ class InMemoryExecutionHistory:
         if not stored:
             del self._attempts[execution_id]
         self._close_tool_calls(execution_id)
+        self._resolve_delegation(execution_id)
+        self._settle_run(execution_id)
         return True
+
+    # --- delegations (M6) -------------------------------------------------------------------
+
+    def _parent_running(self, parent_execution_id: UUID) -> bool:
+        parent = self._records.get(parent_execution_id)
+        return parent is not None and parent.is_running
+
+    def _undone(
+        self, delegation: DelegationRecord, siblings: dict[int, DelegationRecord]
+    ) -> DelegationRecord | None:
+        """The forward delegation a compensation undoes: a sibling, or one of an earlier owner."""
+        if delegation.compensates is None:
+            return None
+        if delegation.compensates_execution_id is None:
+            return siblings.get(delegation.compensates)
+        return self._delegations.get(delegation.compensates_execution_id, {}).get(
+            delegation.compensates
+        )
+
+    def _free_slot(self, delegation: DelegationRecord) -> dict[int, DelegationRecord]:
+        siblings = self._delegations.setdefault(delegation.parent_execution_id, {})
+        if delegation.sequence in siblings:
+            raise ExecutionIdConflictError
+        if not links_consistent(
+            delegation,
+            siblings.get(delegation.retry_of) if delegation.retry_of is not None else None,
+            self._undone(delegation, siblings),
+        ):
+            msg = "A retry or compensation must name an earlier delegation of this parent."
+            raise ValueError(msg)
+        return siblings
+
+    async def create_child(self, child: ExecutionRecord, delegation: DelegationRecord) -> bool:
+        link = child.parent
+        if (
+            child.status is not ExecutionRecordStatus.RUNNING
+            or link is None
+            or delegation.child_execution_id != child.execution_id
+            or (link.execution_id, link.sequence)
+            != (delegation.parent_execution_id, delegation.sequence)
+            or delegation.state is not DelegationState.CREATED
+        ):
+            msg = "A child needs a RUNNING record that matches its new delegation."
+            raise ValueError(msg)
+        if not self._parent_running(delegation.parent_execution_id) or not self._may_write(
+            delegation.parent_execution_id
+        ):
+            return False
+        if child.execution_id in self._records:
+            raise ExecutionIdConflictError
+        self._make_room()  # may raise: then neither the record nor the link exists
+        self._free_slot(delegation)[delegation.sequence] = delegation
+        self._records[child.execution_id] = child
+        return True
+
+    async def mark_delegation_started(self, child_execution_id: UUID, started_at: datetime) -> bool:
+        found = self._delegation_of(child_execution_id)
+        if found is None:
+            return False
+        record, siblings, delegation = found
+        if not record.is_running or delegation.state is not DelegationState.CREATED:
+            return False
+        siblings[delegation.sequence] = delegation.started(started_at)
+        return True
+
+    async def record_refusal(self, delegation: DelegationRecord) -> bool:
+        if delegation.child_execution_id is not None or delegation.dispatched:
+            msg = "A refusal has no child."
+            raise ValueError(msg)
+        if not self._parent_running(delegation.parent_execution_id) or not self._may_write(
+            delegation.parent_execution_id
+        ):
+            return False
+        self._free_slot(delegation)[delegation.sequence] = delegation
+        return True
+
+    async def list_delegations(self, parent_execution_id: UUID) -> tuple[DelegationRecord, ...]:
+        siblings = self._delegations.get(parent_execution_id, {})
+        return tuple(siblings[sequence] for sequence in sorted(siblings))
+
+    def _delegation_of(
+        self, child_execution_id: UUID
+    ) -> tuple[ExecutionRecord, dict[int, DelegationRecord], DelegationRecord] | None:
+        record = self._records.get(child_execution_id)
+        if record is None or record.parent is None:
+            return None
+        siblings = self._delegations.get(record.parent.execution_id, {})
+        delegation = siblings.get(record.parent.sequence)
+        return None if delegation is None else (record, siblings, delegation)
+
+    def _resolve_delegation(self, child_execution_id: UUID) -> None:
+        found = self._delegation_of(child_execution_id)
+        if found is None:
+            return
+        record, siblings, delegation = found
+        if delegation.state is DelegationState.RESOLVED:
+            return
+        outcome = delegation_outcome(
+            record.status,
+            started=delegation.dispatched,
+            attempts=tuple(self._attempts.get(child_execution_id, {}).values()),
+            tool_calls=tuple(self._tool_calls.get(child_execution_id, {}).values()),
+        )
+        siblings[delegation.sequence] = delegation.resolved(
+            outcome, record.error_code, self._clock()
+        )
 
     # --- tool invocations -------------------------------------------------------------------
 
@@ -194,10 +324,18 @@ class InMemoryExecutionHistory:
                 calls[sequence] = close_unresolved_call(call, now)
 
     async def record_attempt_started(
-        self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
+        self,
+        execution_id: UUID,
+        number: int,
+        model: ModelRef,
+        started_at: datetime,
+        *,
+        reservation: AttemptReservation | None = None,
     ) -> bool:
         record = self._records.get(execution_id)
         if record is None or not record.is_running:
+            return False
+        if reservation is not None and not self._reserve(execution_id, number, reservation):
             return False
         stored = self._attempts.setdefault(execution_id, {})
         stored.setdefault(
@@ -235,13 +373,25 @@ class InMemoryExecutionHistory:
         now = self._clock()
         stale = self._stale_ids(grace)
         for execution_id in stale:
-            stored = self._attempts.get(execution_id, {})
-            attempts = tuple(stored[n] for n in sorted(stored))
-            record, resolved = self._records[execution_id].interrupted(now, attempts)
-            self._records[execution_id] = record
-            if resolved:
-                self._attempts[execution_id] = {a.number: a for a in resolved}
-            self._close_tool_calls(execution_id)
+            found = self._delegation_of(execution_id)
+            if found is not None and not found[2].dispatched:  # the delegate never ran
+                self._records[execution_id] = found[0].finish(
+                    ExecutionOutcome(
+                        status=ExecutionRecordStatus.FAILED,
+                        completed_at=now,
+                        error_code=ERROR_NOT_STARTED,
+                    )
+                )
+            else:
+                stored = self._attempts.get(execution_id, {})
+                attempts = tuple(stored[n] for n in sorted(stored))
+                record, resolved = self._records[execution_id].interrupted(now, attempts)
+                self._records[execution_id] = record
+                if resolved:
+                    self._attempts[execution_id] = {a.number: a for a in resolved}
+                self._close_tool_calls(execution_id)
+            self._resolve_delegation(execution_id)
+        self._settle_ended_runs()
         return len(stale)
 
     async def count_stale(self, grace: timedelta) -> int:

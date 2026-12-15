@@ -11,6 +11,8 @@ from datetime import timedelta
 
 from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.agent_registry import AgentRegistryService
+from run_agentic.application.delegate_pins import DelegatePinService
+from run_agentic.application.delegator import DelegationPolicy
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.execution_history import (
     ExecutionHistoryService,
@@ -21,11 +23,13 @@ from run_agentic.application.llm_config import LlmPolicy, usd_to_micros
 from run_agentic.application.llm_gateway import LlmGateway
 from run_agentic.application.ports import (
     AgentRepository,
+    DelegationRepository,
     ExecutionHistoryRepository,
     LlmProviderClient,
     McpToolExecutor,
     PromptRepository,
     ReadinessProbe,
+    RunRepository,
     RuntimeProvider,
     ToolExecutor,
     ToolInvocationRepository,
@@ -62,6 +66,7 @@ from run_agentic.infrastructure.memory_readiness import MemoryReadinessProbe
 from run_agentic.infrastructure.runtimes.llm import LlmRuntimeProvider
 from run_agentic.infrastructure.runtimes.mock_json import MockJsonRuntimeProvider
 from run_agentic.infrastructure.runtimes.python_handler import PythonHandlerRuntimeProvider
+from run_agentic.infrastructure.runtimes.workflow import WorkflowRuntimeProvider
 from run_agentic.infrastructure.tool_connections_file import (
     ToolConnectionsError,
     load_tool_connections,
@@ -90,6 +95,11 @@ class PersistenceBundle:
     """M5 tool storage, with the same rule as ``prompts``."""
     tool_invocations: ToolInvocationRepository | None = None
     """M5 record-before-dispatch log. Without it no tool can be invoked."""
+    delegations: DelegationRepository | None = None
+    """M6 parent/child records. Without them supervisor execution is refused."""
+    runs: RunRepository | None = None
+    """M6 Phase 6 runs, checkpoints and request keys. Without them there is no idempotency or
+    resume (a request key is then refused rather than ignored)."""
 
 
 def build_memory_persistence(settings: Settings) -> PersistenceBundle:
@@ -105,6 +115,8 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         prompts=InMemoryPromptRepository(),
         tools=InMemoryToolRepository(),
         tool_invocations=history,  # calls live with their execution
+        delegations=history,  # and so do delegations
+        runs=history,  # and runs, checkpoints and request keys
     )
 
 
@@ -151,6 +163,8 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
         prompts=PostgresPromptRepository(database),
         tools=PostgresToolRepository(database),
         tool_invocations=history,  # calls live with their execution, as in memory
+        delegations=history,  # and delegations link to theirs (revision 0004)
+        runs=history,  # runs, checkpoints, request keys and reservations (revision 0006)
     )
 
 
@@ -336,6 +350,20 @@ def tool_policy_from_settings(settings: Settings) -> ToolPolicy:
     )
 
 
+def delegation_policy_from_settings(settings: Settings) -> DelegationPolicy:
+    cap = settings.orchestration_max_cost_per_run_usd
+    return DelegationPolicy(
+        max_depth=settings.orchestration_max_depth,
+        max_delegations=settings.orchestration_max_delegations,
+        max_parallel=settings.orchestration_max_parallel_branches,
+        max_attempts=settings.orchestration_max_step_attempts,
+        checkpoint_retention_seconds=settings.orchestration_checkpoint_retention_seconds,
+        idempotency_retention_seconds=settings.idempotency_retention_seconds,
+        max_run_cost_micros=usd_to_micros(cap) if cap is not None else None,
+        disabled_agents=settings.disabled_agent_keys,
+    )
+
+
 def build_container(
     settings: Settings,
     python_handlers: Mapping[str, PythonAgentHandler] | None = None,
@@ -365,6 +393,7 @@ def build_container(
         [
             MockJsonRuntimeProvider(),
             PythonHandlerRuntimeProvider(handler_registry),
+            WorkflowRuntimeProvider(),
             LlmRuntimeProvider(
                 gateway,
                 PromptPinService(
@@ -380,6 +409,7 @@ def build_container(
         validator,
         max_timeout_seconds=settings.execution_timeout_seconds,
         tool_pins=ToolPinService(persistence.tools),
+        delegate_pins=DelegatePinService(repository, max_depth=settings.orchestration_max_depth),
     )
     validation_executor = ValidationExecutor(settings.max_concurrent_validations)
     payload_limits = PayloadLimits(
@@ -413,6 +443,9 @@ def build_container(
         history=persistence.history,
         history_write_timeout_seconds=settings.execution_history_write_timeout_seconds,
         tool_invokers=tool_invokers,
+        delegations=persistence.delegations,
+        delegation_policy=delegation_policy_from_settings(settings),
+        runs=persistence.runs,
     )
     return Container(
         repository=repository,
@@ -422,9 +455,15 @@ def build_container(
         handler_registry=handler_registry,
         validation_executor=validation_executor,
         persistence=persistence,
-        history=ExecutionHistoryService(persistence.history, persistence.tool_invocations),
+        history=ExecutionHistoryService(
+            persistence.history,
+            persistence.tool_invocations,
+            persistence.delegations,
+            persistence.runs,
+        ),
         reconciler=ReconcileStaleExecutionsUseCase(
             persistence.history,
+            runs=persistence.runs,
             default_grace_seconds=settings.execution_recovery_grace_seconds,
         ),
         readiness=ReadinessService(

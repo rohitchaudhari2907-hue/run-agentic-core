@@ -1,4 +1,4 @@
-# Architecture Overview (M1 + M2)
+# Architecture Overview (v0.6.0)
 
 RUN Agentic Core is a **modular monolith** following pragmatic Clean Architecture. See ADR-0001.
 
@@ -10,13 +10,14 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
    +----------+-----------+
    +----------v-----------+   application    use cases (registry, execution), ports (AgentRuntime,
    |     application      |                  AgentRepository, SchemaValidator, RuntimeProvider),
+   |                      |                  LlmGateway, ToolInvoker, prompt and tool services
    +----------+-----------+                  AgentFactory, Python handler registry
    +----------v-----------+   domain         Agent, AgentVersion, AgentConfig, lifecycle rules,
    |        domain        |                  frozen JSON, ExecutionContext, errors (stdlib only)
    +----------^-----------+
    +----------+-----------+   infrastructure adapters implementing ports: in-memory repository,
-   |    infrastructure    |                  JSON Schema adapter, mock/python runtime providers,
-   +----------------------+                  MockAgentRuntime (OpenAI/Anthropic/PostgreSQL later)
+   |    infrastructure    |                  JSON Schema adapter, mock/python/llm runtimes,
+   +----------------------+                  provider, REST/MCP and PostgreSQL adapters
         core: settings, logging, correlation-ID context (cross-cutting, no business logic)
 ```
 
@@ -32,7 +33,7 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
 
 ## Execution context
 
-`ExecutionContext` is an immutable per-execution dataclass: `execution_id`, `correlation_id`, `deadline`, read-only `metadata`. There is no shared mutable state between executions. It is designed to gain optional fields (tenant, parent execution, shared state handle, checkpoint, budgets) without breaking runtimes; none of those exist yet.
+`ExecutionContext` is an immutable per-execution dataclass: `execution_id`, `correlation_id`, `deadline`, read-only `metadata`, and two optional per-execution objects, `attempts` (M4) and `tools` (M5). Since M6 Phase 2 it also carries `parent`, `call_stack`, `agents` and `tree`; `tree` (the delegation count and run budget of one supervisor run) is the only state shared between executions.
 
 ## Error and logging conventions
 
@@ -41,7 +42,7 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
 
 ## Known extension points
 
-`AgentRuntime` (providers), `Settings` (new `RUN_AGENTIC_*` fields), `api/v1/router.py` (new routers). Future persistence, registry and auth plug in through new application ports and FastAPI dependencies.
+`AgentRuntime` and `RuntimeProvider`, the repository ports, `LlmProviderClient`, tool executors, `Settings` (new `RUN_AGENTIC_*` fields) and `api/v1/router.py`. Authentication will plug in through application ports and FastAPI dependencies.
 
 
 ## M2: Agent Management
@@ -66,3 +67,36 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
 - **Limits of M2.** In-memory data is lost on restart; single process; no authentication; handlers and CPU-bound validation cannot be force-interrupted. See specification 002 §11.
 
 Full specification: [002-agent-management.md](../specifications/002-agent-management.md).
+
+## M3: Persistence and execution history
+
+`RUN_AGENTIC_REPOSITORY_BACKEND` selects in-memory or PostgreSQL adapters behind the same ports; there is no fallback between them. PostgreSQL mode verifies connectivity, role privileges and the exact schema revision (`0003`) at startup, never migrates, and runs on a selector event loop. History records identifiers, versions, status, timing, usage and safe codes, never inputs or outputs. The start record is written before the runtime runs and fails closed; stale `running` rows are marked `interrupted` and never replayed (ADR-0012 to ADR-0015).
+
+## M4: LLM gateway
+
+The `llm` runtime calls `LlmGateway`, which owns routing, retries, fallback, deadline slicing, budgets and cost. Each adapter (`fake`, OpenAI Responses, Anthropic Messages, Bedrock Converse) makes exactly one request per `invoke`. Each attempt is recorded `in_flight` before dispatch. Live provider behaviour is unverified (ADR-0016, ADR-0017).
+
+## M5: Prompts and tools
+
+```
+ AgentConfig ── pins exact versions ──▶ prompt registry ──▶ PromptPinService ──▶ llm runtime
+             └─ pins exact versions ──▶ tool registry   ──▶ ToolInvoker ──▶ Python │ REST │ MCP executors
+                                                             │ allowlist, policy, schemas, time slice
+                                                             └─ record before dispatch, never replay
+```
+
+Only trusted Python handlers call tools; no model receives a tool or a tool result. REST and MCP reach only operator-named connections. Tool output is untrusted data (ADR-0018, ADR-0019).
+
+## M6: Orchestration (Phases 1 to 7 implemented)
+
+Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pins, the `workflow` runtime declaration (`domain/orchestration.py`), publication checks (`DelegatePinService`, `AgentRepository.find_version`) and, in memory mode, delegation through `AgentDelegator`: sequential, conditional and parallel workflow steps, nested supervisors and a terminal handoff (`WorkflowRuntime`). The run's `RunTree` holds the shared counters, the budget and the working-delegate places; only leaf delegates take a place. Children run through the same use case; `DelegationRepository` stores the child record with its parent link in one step and resolves the delegation with the child's terminal write. Without that store (PostgreSQL) a supervisor is refused before anything is recorded.
+
+```
+ workflow runtime │ Python supervisor ──▶ AgentDelegator ──▶ ExecuteRegisteredAgentUseCase (child)
+                                              │ pins, availability, limits, schema, time slice
+                                              └─ delegation record: created → started → resolved
+```
+
+Since Phases 4 to 6 the same tree runs on PostgreSQL (`agent_delegations`, revisions `0004`-`0006`), with opt-in pre-dispatch retries, declared compensation, request idempotency, and checkpoint-and-resume of declarative workflows (runs, `workflow_checkpoints`, fencing). The acceptance review is section 17 of the specification.
+
+See [specification 006](../specifications/006-orchestration.md) and ADR-0020 to ADR-0022.

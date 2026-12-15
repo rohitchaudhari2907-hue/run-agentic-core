@@ -4,7 +4,7 @@
 
 A reusable, modular and provider-independent enterprise Agentic AI framework: core framework, backend APIs, agent runtime and (later) Python SDK. See [docs/ROADMAP.md](docs/ROADMAP.md) for the full plan and status.
 
-**Status:** version `0.5.0` (prepared locally on its feature branch; not merged, tagged or released). Agent management, execution history, PostgreSQL persistence, the LLM gateway (verified offline only) and prompt and tool management. The default configuration needs no model key, database or network. What is and is not verified: [docs/ROADMAP.md](docs/ROADMAP.md).
+**Status:** version `0.6.0` (M6 complete locally; not yet tagged; the last release is `v0.5.0`, tag at `034bc04`). M6 (orchestration): supervisors run sequential, conditional and parallel delegation, nested supervisors and a terminal handoff in memory mode and, since Phase 4 (revision `0004`), on PostgreSQL, with opt-in pre-dispatch retries and declared compensation since Phase 5 (revision `0005`), and, since Phase 6 (revision `0006`), request idempotency (`Idempotency-Key`) and checkpoint-and-resume of declarative workflows. Agent management, execution history, PostgreSQL persistence, the LLM gateway (verified offline only) and prompt and tool management. The default configuration needs no model key, database or network. What is and is not verified: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Requirements
 
@@ -108,7 +108,7 @@ Invoke-RestMethod "$base/agents/$id/execute" -Method Post -ContentType "applicat
   -Body (@{ input=@{ text="hello" } } | ConvertTo-Json)
 ```
 
-Key rules: versions are `DRAFT → PUBLISHED → ARCHIVED`; published versions are immutable (create a new draft to change them); every mutation sends the `revision` it last saw (409 `VERSION_CONFLICT` if stale); the default version is the highest published one (archiving it falls back to the next); only the `standalone` role is supported until M6. `GET /api/v1/runtimes` lists runtime types, config schemas and registered Python handlers.
+Key rules: versions are `DRAFT → PUBLISHED → ARCHIVED`; published versions are immutable (create a new draft to change them); every mutation sends the `revision` it last saw (409 `VERSION_CONFLICT` if stale); the default version is the highest published one (archiving it falls back to the next); a `supervisor` pins exact `specialist` or supervisor versions in `config.delegates` and executes since M6 Phase 2 (memory) and Phase 4 (PostgreSQL). `GET /api/v1/runtimes` lists runtime types, config schemas and registered Python handlers.
 
 **Custom Python agents** are registered by the host application in code, never through the API:
 
@@ -217,7 +217,7 @@ Dependencies point inward only: `api → application → domain`; `infrastructur
 
 ## Versioning
 
-The **framework release version** (currently `0.5.0`, prepared locally and not yet tagged; `v0.4.0` is the latest release) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
+The **framework release version** (currently `0.6.0`, prepared locally and not yet tagged; the last released tag is `v0.5.0`) is defined once, in `src/run_agentic/__init__.py`; `pyproject.toml` reads it dynamically and the health endpoint and OpenAPI document report it. It is unrelated to **agent version numbers** (`1, 2, 3 …` per agent), which are managed through the Agent Management API.
 
 ## Repositories
 

@@ -11,7 +11,13 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from run_agentic.api.schemas import UsageModel
-from run_agentic.api.schemas_agents import CostInfo, ModelInfo, ToolCallResponse
+from run_agentic.api.schemas_agents import (
+    CostInfo,
+    DelegationResponse,
+    ModelInfo,
+    RunInfo,
+    ToolCallResponse,
+)
 from run_agentic.domain.executions import ExecutionRecordStatus
 from run_agentic.domain.llm import AttemptOutcome
 
@@ -46,6 +52,14 @@ class AttemptResponse(BaseModel):
     )
     error_code: str | None
     provider_request_id: str | None
+
+
+class ParentResponse(BaseModel):
+    """The delegation that created a child execution."""
+
+    execution_id: UUID
+    sequence: int
+    depth: int = Field(description="1 for a child of the root execution.")
 
 
 class ExecutionResponse(BaseModel):
@@ -96,6 +110,23 @@ class ExecutionResponse(BaseModel):
         description=(
             "Ordered tool calls and refusals. Present only on `GET /executions/{id}` and only "
             "when there were any."
+        ),
+    )
+    parent: ParentResponse | None = Field(
+        default=None, description="Delegated executions only; `null` for a root execution."
+    )
+    delegations: list[DelegationResponse] | None = Field(
+        default=None,
+        description=(
+            "What a supervisor delegated or was refused, in call order. Present only on "
+            "`GET /executions/{id}` and only when there were any."
+        ),
+    )
+    run: RunInfo | None = Field(
+        default=None,
+        description=(
+            "Root executions of a `workflow` supervisor only (`GET /executions/{id}` only): the "
+            "resumable run this execution belongs to."
         ),
     )
 

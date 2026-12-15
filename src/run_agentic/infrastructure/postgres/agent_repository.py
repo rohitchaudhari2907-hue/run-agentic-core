@@ -141,6 +141,23 @@ class PostgresAgentRepository:
         async with self._db.read_tx() as session:
             return await self._load(session, agent_id)
 
+    async def find_version(self, key: str, number: int) -> ResolvedAgentVersion | None:
+        async with self._db.read_tx() as session:
+            agent_row = (
+                (await session.execute(select(AGENTS).where(AGENTS.c.key == key)))
+                .mappings()
+                .first()
+            )
+            if agent_row is None:
+                return None
+            statement = select(VERSIONS).where(
+                VERSIONS.c.agent_id == agent_row["agent_id"], VERSIONS.c.number == number
+            )
+            row = (await session.execute(statement)).mappings().first()
+        if row is None:
+            return None
+        return ResolvedAgentVersion(agent_from(agent_row), version_from(row))
+
     async def resolve_executable(self, agent_id: UUID, number: int | None) -> ResolvedAgentVersion:
         async with self._db.read_tx() as session:
             snapshot = await self._load(session, agent_id)
