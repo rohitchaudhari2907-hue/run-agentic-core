@@ -42,6 +42,8 @@ M3_APPROVED_OPERATIONS = {
 
 # M5 Phase 1 (specification 005): the Prompt Registry. Everything above is untouched; the baseline
 # comparison in ``test_openapi_compatibility.py`` proves it against the released v0.4.0 contract.
+# M6 Phase 6 (specification 006, section 8): resume a suspended workflow run.
+M6_APPROVED_OPERATIONS = {("POST", "/api/v1/executions/{execution_id}/resume")}
 M5_APPROVED_OPERATIONS = {
     ("POST", "/api/v1/prompts"),
     ("GET", "/api/v1/prompts"),
@@ -89,10 +91,15 @@ def test_openapi_operations_match_the_approved_plan_exactly(client: TestClient) 
         for method in item
         if method in {"get", "post", "put", "patch", "delete"}
     }
-    assert operations == APPROVED_OPERATIONS | M3_APPROVED_OPERATIONS | M5_APPROVED_OPERATIONS
+    assert operations == (
+        APPROVED_OPERATIONS
+        | M3_APPROVED_OPERATIONS
+        | M5_APPROVED_OPERATIONS
+        | M6_APPROVED_OPERATIONS
+    )
     # 12 M2 + 2 preserved M1 operations, plus 3 M3, 11 prompt and 11 tool operations
-    assert len(operations) == 14 + 3 + 11 + 11
-    assert len(spec["paths"]) == 11 + 3 + 8 + 8  # distinct URL paths
+    assert len(operations) == 14 + 3 + 11 + 11 + 1
+    assert len(spec["paths"]) == 11 + 3 + 8 + 8 + 1  # distinct URL paths
 
 
 def test_error_details_are_bounded(client: TestClient) -> None:

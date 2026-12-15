@@ -82,5 +82,13 @@ class HistoryWithFixtures:
         await ensure_parents(self._database, child)
         return await self._inner.create_child(child, delegation)  # type: ignore[attr-defined,no-any-return]
 
+    async def start_root(self, record: ExecutionRecord, **kwargs: Any) -> Any:
+        await ensure_parents(self._database, record)
+        return await self._inner.start_root(record, **kwargs)  # type: ignore[attr-defined]
+
+    async def claim_resume(self, run_id: Any, record: ExecutionRecord, now: Any) -> Any:
+        await ensure_parents(self._database, record)
+        return await self._inner.claim_resume(run_id, record, now)  # type: ignore[attr-defined]
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

@@ -99,6 +99,7 @@ from run_agentic.domain.llm import (
     close_unresolved,
     summarize_attempts,
 )
+from run_agentic.domain.runs import AttemptReservation
 from run_agentic.domain.tools import InvocationOutcome, ToolInvocationRecord
 from run_agentic.infrastructure.postgres.database import PostgresDatabase
 from run_agentic.infrastructure.postgres.delegation_rows import (
@@ -111,6 +112,17 @@ from run_agentic.infrastructure.postgres.models import (
     AgentExecutionAttemptRow,
     AgentExecutionRow,
     AgentRow,
+)
+from run_agentic.infrastructure.postgres.run_store import (
+    Fenced,
+    PostgresRuns,
+    fenced,
+    may_write,
+    reserve,
+    settle_ended_runs,
+    settle_reservations,
+    settle_run,
+    store_checkpoint,
 )
 from run_agentic.infrastructure.postgres.tool_invocation_rows import (
     IN_FLIGHT_CALL,
@@ -285,7 +297,7 @@ def _filters(query: ExecutionQuery) -> list[ColumnElement[bool]]:
     return conditions
 
 
-class PostgresExecutionHistoryRepository:
+class PostgresExecutionHistoryRepository(PostgresRuns):
     """``clock`` overrides the reconciliation time (tests only); by default the database clock."""
 
     def __init__(
@@ -304,9 +316,12 @@ class PostgresExecutionHistoryRepository:
             msg = "A new execution record must be RUNNING."
             raise ValueError(msg)
         async with self._db.write_tx() as session:
-            await execute_write(
-                session, insert(EXECUTIONS).values(**_start_values(record)), _CONSTRAINT_ERRORS
-            )
+            await self._insert_execution(session, record)
+
+    async def _insert_execution(self, session: Any, record: ExecutionRecord) -> None:
+        await execute_write(
+            session, insert(EXECUTIONS).values(**_start_values(record)), _CONSTRAINT_ERRORS
+        )
 
     async def record_finished(self, execution_id: UUID, outcome: ExecutionOutcome) -> bool:
         usage = outcome.usage
@@ -323,17 +338,31 @@ class PostgresExecutionHistoryRepository:
                 **_model_run_values(outcome.model_run),
             )
         )
+        try:
+            return await self._finish(execution_id, outcome, statement)
+        except Fenced:
+            return False  # a stale owner: nothing was written, the child stays running
+
+    async def _finish(self, execution_id: UUID, outcome: ExecutionOutcome, statement: Any) -> bool:
         async with self._db.write_tx() as session:
             result = await execute_write(session, statement, _CONSTRAINT_ERRORS)
             if result.rowcount != 1:
                 return False  # missing or already finished: this caller writes nothing more
+            checkpoint = outcome.checkpoint
+            if checkpoint is not None:
+                # Same transaction as the terminal state and the delegation: all or nothing.
+                if not await fenced(session, checkpoint):
+                    raise Fenced
+                await store_checkpoint(session, checkpoint, self._now())
             await self._resolve_attempts(session, execution_id, outcome.attempts)
+            await settle_reservations(session, execution_id, outcome.attempts, self._now())
             await execute_write(
                 session, close_unresolved_calls(execution_id, self._now()), INVOCATION_ERRORS
             )
             await self._resolve_delegation(
                 session, execution_id, outcome.status, outcome.error_code, outcome.completed_at
             )
+            await settle_run(session, execution_id, outcome.status, self._now())
         return True
 
     @staticmethod
@@ -366,7 +395,13 @@ class PostgresExecutionHistoryRepository:
         )
 
     async def record_attempt_started(
-        self, execution_id: UUID, number: int, model: ModelRef, started_at: datetime
+        self,
+        execution_id: UUID,
+        number: int,
+        model: ModelRef,
+        started_at: datetime,
+        *,
+        reservation: AttemptReservation | None = None,
     ) -> bool:
         async with self._db.write_tx() as session:
             # FOR SHARE: a finaliser or reconciler must wait for this announcement to commit, so an
@@ -380,6 +415,10 @@ class PostgresExecutionHistoryRepository:
             ).scalar_one_or_none()
             if status != _RUNNING:
                 return False
+            if reservation is not None and not await reserve(
+                session, execution_id, number, reservation, self._now()
+            ):
+                return False  # over the run's budget, or the run is no longer running
             values = {
                 "execution_id": execution_id,
                 "attempt_number": number,
@@ -487,6 +526,7 @@ class PostgresExecutionHistoryRepository:
                         self._now(),
                     )
                 reconciled += int(result.rowcount)
+            await settle_ended_runs(session, self._now())  # a run follows its owner's end
         return reconciled
 
     async def _reconcile_unstarted(self, session: Any, execution_id: UUID) -> bool:
@@ -646,7 +686,9 @@ class PostgresExecutionHistoryRepository:
         async with self._db.write_tx() as session:
             # FOR SHARE: the parent's finaliser or reconciler waits for this commit, so a child
             # is never created under a parent that has already ended.
-            if not await self._lock_running(session, delegation.parent_execution_id):
+            if not await self._lock_running(
+                session, delegation.parent_execution_id
+            ) or not await may_write(session, delegation.parent_execution_id):
                 return False
             await self._check_links(session, delegation)
             # One transaction: the child's only start write and its parent link, or neither.
@@ -686,7 +728,9 @@ class PostgresExecutionHistoryRepository:
             msg = "A refusal has no child."
             raise ValueError(msg)
         async with self._db.write_tx() as session:
-            if not await self._lock_running(session, delegation.parent_execution_id):
+            if not await self._lock_running(
+                session, delegation.parent_execution_id
+            ) or not await may_write(session, delegation.parent_execution_id):
                 return False
             await self._check_links(session, delegation)
             await execute_write(
@@ -700,15 +744,15 @@ class PostgresExecutionHistoryRepository:
     async def _check_links(session: Any, delegation: DelegationRecord) -> None:
         """A retry or compensation names an earlier delegation of the same parent (the foreign
         keys are the backstop; this gives the caller a precise refusal)."""
-        stored: dict[int, DelegationRecord] = {}
-        for sequence in (delegation.retry_of, delegation.compensates):
+
+        async def find(parent: UUID, sequence: int | None) -> DelegationRecord | None:
             if sequence is None:
-                continue
+                return None
             row = (
                 (
                     await session.execute(
                         select(DELEGATIONS).where(
-                            DELEGATIONS.c.parent_execution_id == delegation.parent_execution_id,
+                            DELEGATIONS.c.parent_execution_id == parent,
                             DELEGATIONS.c.sequence == sequence,
                         )
                     )
@@ -716,12 +760,15 @@ class PostgresExecutionHistoryRepository:
                 .mappings()
                 .first()
             )
-            if row is not None:
-                stored[sequence] = delegation_from(row)
+            return None if row is None else delegation_from(row)
+
         if not links_consistent(
             delegation,
-            stored.get(delegation.retry_of) if delegation.retry_of is not None else None,
-            stored.get(delegation.compensates) if delegation.compensates is not None else None,
+            await find(delegation.parent_execution_id, delegation.retry_of),
+            await find(
+                delegation.compensates_execution_id or delegation.parent_execution_id,
+                delegation.compensates,
+            ),
         ):
             msg = "A retry or compensation must name an earlier delegation of this parent."
             raise ValueError(msg)

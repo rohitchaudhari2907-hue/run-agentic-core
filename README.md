@@ -4,7 +4,7 @@
 
 A reusable, modular and provider-independent enterprise Agentic AI framework: core framework, backend APIs, agent runtime and (later) Python SDK. See [docs/ROADMAP.md](docs/ROADMAP.md) for the full plan and status.
 
-**Status:** version `0.5.0`, released as `v0.5.0` (tag at `034bc04`, merged to `main`). M6 (orchestration) is in progress: supervisors run sequential, conditional and parallel delegation, nested supervisors and a terminal handoff in memory mode and, since Phase 4 (revision `0004`), on PostgreSQL, with opt-in pre-dispatch retries and declared compensation since Phase 5 (revision `0005`). Agent management, execution history, PostgreSQL persistence, the LLM gateway (verified offline only) and prompt and tool management. The default configuration needs no model key, database or network. What is and is not verified: [docs/ROADMAP.md](docs/ROADMAP.md).
+**Status:** version `0.5.0`, released as `v0.5.0` (tag at `034bc04`, merged to `main`). M6 (orchestration) is in progress: supervisors run sequential, conditional and parallel delegation, nested supervisors and a terminal handoff in memory mode and, since Phase 4 (revision `0004`), on PostgreSQL, with opt-in pre-dispatch retries and declared compensation since Phase 5 (revision `0005`), and, since Phase 6 (revision `0006`), request idempotency (`Idempotency-Key`) and checkpoint-and-resume of declarative workflows. Agent management, execution history, PostgreSQL persistence, the LLM gateway (verified offline only) and prompt and tool management. The default configuration needs no model key, database or network. What is and is not verified: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Requirements
 

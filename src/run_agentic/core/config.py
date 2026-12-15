@@ -176,6 +176,24 @@ class Settings(_SecretSafeSettings):
             "is ever retried."
         ),
     )
+    orchestration_checkpoint_retention_seconds: int = Field(
+        default=86400,
+        ge=60,
+        le=604800,
+        description=(
+            "How long after its creation a resumable workflow run keeps its checkpoints. Fixed "
+            "when the run is created; a resume does not extend it. At most 7 days."
+        ),
+    )
+    idempotency_retention_seconds: int = Field(
+        default=86400,
+        ge=60,
+        le=604800,
+        description=(
+            "How long after its creation an Idempotency-Key is remembered. After that the key is "
+            "new and reusing it starts a new run. At most 7 days."
+        ),
+    )
     orchestration_max_depth: int = Field(
         default=3,
         ge=1,

@@ -95,6 +95,20 @@ class ParentLink:
     depth: int
 
 
+@dataclass(frozen=True, slots=True)
+class RunScope:
+    """The resumable run an execution tree belongs to (specification 006, section 8)."""
+
+    run_id: UUID
+    fencing: int
+    """Held by the run's current owner; every owner write is conditional on it."""
+    reused: Mapping[str, JsonObject] = field(default_factory=dict, repr=False)
+    """Outputs of steps that succeeded under an earlier owner: those steps are not run again."""
+    earlier: "Sequence[DelegationView]" = field(default=(), repr=False)
+    """The delegation records of the run's earlier owners, oldest first (never payloads). A
+    compensation after a resume names the forward record of a reused step from here."""
+
+
 @dataclass(slots=True)
 class RunTree:
     """Limits and counters shared by every execution of one supervisor run (M6). Mutable, and
@@ -104,6 +118,7 @@ class RunTree:
     max_delegations: int
     max_parallel: int
     budget: RunBudget | None = None
+    run: RunScope | None = None
     delegations: int = 0
     """Children created so far, anywhere in the tree."""
     active_work: int = 0
@@ -128,7 +143,13 @@ class DelegationView(Protocol):
     """The part of a stored delegation record a supervisor may read (see ``DelegationRecord``)."""
 
     @property
+    def parent_execution_id(self) -> UUID: ...
+    @property
     def sequence(self) -> int: ...
+    @property
+    def compensates(self) -> int | None: ...
+    @property
+    def compensates_execution_id(self) -> UUID | None: ...
     @property
     def step(self) -> str | None: ...
     @property
@@ -157,10 +178,17 @@ class AgentCaller(Protocol):
         ...
 
     async def compensate(
-        self, key: str, arguments: Mapping[str, object], *, step: str, compensates: int
+        self,
+        key: str,
+        arguments: Mapping[str, object],
+        *,
+        step: str,
+        compensates: int,
+        compensates_execution_id: UUID | None = None,
     ) -> JsonObject:
         """Run the compensation of the successful step ``step`` (forward delegation
-        ``compensates``): once, never retried."""
+        ``compensates``, under ``compensates_execution_id`` when an earlier owner of the run
+        completed it): once, never retried."""
         ...
 
     async def delegations(self) -> "Sequence[DelegationView]":
@@ -174,6 +202,7 @@ class AgentCaller(Protocol):
         *,
         step: str | None = None,
         compensates: int | None = None,
+        compensates_execution_id: UUID | None = None,
     ) -> NoReturn:
         """Record a delegation that cannot be dispatched and raise ``error``. ``compensates``
         marks the record as the refused compensation of that forward delegation."""

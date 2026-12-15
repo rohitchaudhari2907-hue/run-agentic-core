@@ -98,6 +98,50 @@ class DelegateInputInvalidError(RunAgenticError):
     default_message = "The delegate input does not satisfy its input schema."
 
 
+class IdempotencyKeyReusedError(RunAgenticError):
+    code = "IDEMPOTENCY_KEY_REUSED"
+    default_message = "The idempotency key was already used with a different request."
+
+
+class ResumeError(RunAgenticError):
+    """A resume that is refused; ``execution_id`` is the run's current owner when known."""
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        details: Sequence[ErrorIssue] = (),
+        execution_id: str | None = None,
+    ) -> None:
+        super().__init__(message, details=details)
+        self.execution_id = execution_id
+
+
+class ResumeNotReadyError(ResumeError):
+    code = "RESUME_NOT_READY"
+    default_message = "The run is still running. Resume it after it has been reconciled."
+
+
+class ResumeInProgressError(ResumeError):
+    code = "RESUME_IN_PROGRESS"
+    default_message = "Another resume of this run is already running."
+
+
+class ResumeBlockedError(ResumeError):
+    code = "RESUME_BLOCKED"
+    default_message = "The run cannot be resumed safely."
+
+
+class RunAlreadyCompletedError(ResumeError):
+    code = "RUN_ALREADY_COMPLETED"
+    default_message = "The run already completed."
+
+
+class RunNotResumableError(ResumeError):
+    code = "RUN_NOT_RESUMABLE"
+    default_message = "This execution cannot be resumed."
+
+
 class DelegationLimitExceededError(RunAgenticError):
     code = "DELEGATION_LIMIT_EXCEEDED"
     default_message = "The delegation limit of this run was exceeded."

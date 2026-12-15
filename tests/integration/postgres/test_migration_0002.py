@@ -109,6 +109,15 @@ def clear_business_tables(connection: Connection) -> None:
         tables.insert(0, "run_core.tool_invocations")  # absent before revision 0003
     if scalar(connection, "SELECT to_regclass('run_core.agent_delegations')") is not None:
         tables.insert(0, "run_core.agent_delegations")  # absent before revision 0004
+    for name in (  # absent before revision 0006; children first
+        "execution_requests",
+        "workflow_runs",
+        "workflow_run_executions",
+        "workflow_checkpoints",
+        "run_budget_reservations",
+    ):
+        if scalar(connection, f"SELECT to_regclass('run_core.{name}')") is not None:
+            tables.insert(0, f"run_core.{name}")
     connection.execute(text("TRUNCATE " + ", ".join(tables)))
     connection.commit()
 
@@ -173,7 +182,7 @@ async def test_upgrade_from_0001_keeps_every_m3_row_readable_and_invents_nothing
     owner_connection.rollback()  # no open transaction may hold a lock while Alembic alters tables
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     after = [
         tuple(r)
         for r in owner_connection.execute(
@@ -421,7 +430,10 @@ def test_executions_with_attempts_cannot_be_deleted_even_by_the_owner(
         owner_connection.rollback()
         owner_connection.execute(
             text(
-                "TRUNCATE run_core.agent_delegations, run_core.tool_invocations, "
+                "TRUNCATE "
+                "run_core.run_budget_reservations, run_core.workflow_checkpoints, "
+                "run_core.workflow_run_executions, run_core.workflow_runs, "
+                "run_core.execution_requests, run_core.agent_delegations, run_core.tool_invocations, "
                 "run_core.agent_execution_attempts, run_core.agent_executions, "
                 "run_core.agent_versions, run_core.agents"
             )
@@ -443,7 +455,7 @@ def test_the_guard_blocks_the_0002_downgrade_without_the_disposable_marker(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "0001")
-        assert revisions(owner_connection) == ["0005"]
+        assert revisions(owner_connection) == ["0006"]
         assert scalar(owner_connection, "SELECT to_regclass('run_core.agent_execution_attempts')")
     finally:
         owner_connection.rollback()
@@ -505,7 +517,7 @@ def test_downgrade_to_0001_restores_the_old_rules_then_reupgrades_cleanly(
 
     owner_connection.rollback()  # release the locks taken by the reads above
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     owner_connection.rollback()
     command.check(alembic_cfg)  # the re-created schema matches the models again
     clear_business_tables(owner_connection)
@@ -514,4 +526,4 @@ def test_downgrade_to_0001_restores_the_old_rules_then_reupgrades_cleanly(
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     """Leave the disposable database at head, verified."""
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]

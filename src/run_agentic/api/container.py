@@ -29,6 +29,7 @@ from run_agentic.application.ports import (
     McpToolExecutor,
     PromptRepository,
     ReadinessProbe,
+    RunRepository,
     RuntimeProvider,
     ToolExecutor,
     ToolInvocationRepository,
@@ -96,6 +97,9 @@ class PersistenceBundle:
     """M5 record-before-dispatch log. Without it no tool can be invoked."""
     delegations: DelegationRepository | None = None
     """M6 parent/child records. Without them supervisor execution is refused."""
+    runs: RunRepository | None = None
+    """M6 Phase 6 runs, checkpoints and request keys. Without them there is no idempotency or
+    resume (a request key is then refused rather than ignored)."""
 
 
 def build_memory_persistence(settings: Settings) -> PersistenceBundle:
@@ -112,6 +116,7 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         tools=InMemoryToolRepository(),
         tool_invocations=history,  # calls live with their execution
         delegations=history,  # and so do delegations
+        runs=history,  # and runs, checkpoints and request keys
     )
 
 
@@ -159,6 +164,7 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
         tools=PostgresToolRepository(database),
         tool_invocations=history,  # calls live with their execution, as in memory
         delegations=history,  # and delegations link to theirs (revision 0004)
+        runs=history,  # runs, checkpoints, request keys and reservations (revision 0006)
     )
 
 
@@ -351,6 +357,8 @@ def delegation_policy_from_settings(settings: Settings) -> DelegationPolicy:
         max_delegations=settings.orchestration_max_delegations,
         max_parallel=settings.orchestration_max_parallel_branches,
         max_attempts=settings.orchestration_max_step_attempts,
+        checkpoint_retention_seconds=settings.orchestration_checkpoint_retention_seconds,
+        idempotency_retention_seconds=settings.idempotency_retention_seconds,
         max_run_cost_micros=usd_to_micros(cap) if cap is not None else None,
         disabled_agents=settings.disabled_agent_keys,
     )
@@ -437,6 +445,7 @@ def build_container(
         tool_invokers=tool_invokers,
         delegations=persistence.delegations,
         delegation_policy=delegation_policy_from_settings(settings),
+        runs=persistence.runs,
     )
     return Container(
         repository=repository,
@@ -447,10 +456,14 @@ def build_container(
         validation_executor=validation_executor,
         persistence=persistence,
         history=ExecutionHistoryService(
-            persistence.history, persistence.tool_invocations, persistence.delegations
+            persistence.history,
+            persistence.tool_invocations,
+            persistence.delegations,
+            persistence.runs,
         ),
         reconciler=ReconcileStaleExecutionsUseCase(
             persistence.history,
+            runs=persistence.runs,
             default_grace_seconds=settings.execution_recovery_grace_seconds,
         ),
         readiness=ReadinessService(

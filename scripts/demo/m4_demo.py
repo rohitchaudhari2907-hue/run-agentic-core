@@ -432,7 +432,7 @@ def main() -> int:
         pg = tools._settings()
         tools.identity()
         revision = tools._revision(pg)
-        check(revision == "0005", f"expected revision 0005, found {revision}")
+        check(revision == "0006", f"expected revision 0006, found {revision}")
         step(
             "fake provider",
             "database identity and revision",

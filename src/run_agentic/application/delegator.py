@@ -77,6 +77,10 @@ class DelegationPolicy:
     """The most attempts any step may make, whatever it asks for."""
     retry_delay_seconds: float = 0.05
     """The pause before a retry, never longer than the time left."""
+    checkpoint_retention_seconds: int = 86400
+    """How long after its creation a resumable run keeps its checkpoints."""
+    idempotency_retention_seconds: int = 86400
+    """How long after its creation a request key is remembered."""
 
 
 @dataclass(slots=True)
@@ -166,9 +170,16 @@ class AgentDelegator:
         *,
         step: str | None = None,
         compensates: int | None = None,
+        compensates_execution_id: UUID | None = None,
     ) -> NoReturn:
         mode = DelegationMode.FORWARD if compensates is None else DelegationMode.COMPENSATION
-        record = self._draft(key, step, mode=mode, compensates=compensates)
+        record = self._draft(
+            key,
+            step,
+            mode=mode,
+            compensates=compensates,
+            compensates_execution_id=compensates_execution_id,
+        )
         await self._record_refusal(replace(record, version=self._pins.get(record.agent_key)), error)
         raise error
 
@@ -215,10 +226,22 @@ class AgentDelegator:
             )
 
     async def compensate(
-        self, key: str, arguments: Mapping[str, object], *, step: str, compensates: int
+        self,
+        key: str,
+        arguments: Mapping[str, object],
+        *,
+        step: str,
+        compensates: int,
+        compensates_execution_id: UUID | None = None,
     ) -> JsonObject:
         """Run the compensation of a successful step: once, never retried."""
-        record = self._draft(key, step, mode=DelegationMode.COMPENSATION, compensates=compensates)
+        record = self._draft(
+            key,
+            step,
+            mode=DelegationMode.COMPENSATION,
+            compensates=compensates,
+            compensates_execution_id=compensates_execution_id,
+        )
         self._active += 1
         try:
             return await self._invoke(record, key, arguments, _Trace())
@@ -241,6 +264,7 @@ class AgentDelegator:
         retry_of: int | None = None,
         mode: DelegationMode = DelegationMode.FORWARD,
         compensates: int | None = None,
+        compensates_execution_id: UUID | None = None,
     ) -> DelegationRecord:
         if self._closed:
             raise DelegateNotPermittedError(_ENDED)
@@ -259,6 +283,7 @@ class AgentDelegator:
             retry_of=retry_of,
             mode=mode,
             compensates=compensates,
+            compensates_execution_id=compensates_execution_id,
         )
 
     async def _invoke(

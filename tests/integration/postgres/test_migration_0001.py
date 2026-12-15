@@ -24,11 +24,12 @@ from run_agentic.infrastructure.postgres.schema_version import EXPECTED_SCHEMA_R
 
 TABLES = ("agents", "agent_versions", "agent_executions")
 ATTEMPTS = "agent_execution_attempts"  # added by revision 0002
-REGISTRY_TABLES = (  # added by revisions 0003 and 0004; their constraints are listed there
+REGISTRY_TABLES = (  # added by revisions 0003, 0004 and 0006; their constraints are listed there
     "prompts", "prompt_versions", "tools", "tool_versions", "tool_invocations",
-    "agent_delegations",
+    "agent_delegations", "workflow_runs", "workflow_run_executions", "workflow_checkpoints",
+    "execution_requests", "run_budget_reservations",
 )  # fmt: skip
-HEAD = "0005"
+HEAD = "0006"
 pytestmark = pytest.mark.usefixtures("schema_at_head")
 
 
@@ -152,7 +153,7 @@ def test_every_named_constraint_exists(migrator_engine: Engine) -> None:
     found: dict[str, set[str]] = {}
     for table, name in rows:
         found.setdefault(table, set()).add(name)
-    # the constraints of revisions 0003 and 0004 are listed in their own tests
+    # the constraints of revisions 0003, 0004 and 0006 are listed in their own tests
     assert {t: n for t, n in found.items() if t not in REGISTRY_TABLES} == EXPECTED_CONSTRAINTS
 
 

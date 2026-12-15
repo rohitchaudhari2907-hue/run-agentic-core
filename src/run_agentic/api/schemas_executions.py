@@ -15,6 +15,7 @@ from run_agentic.api.schemas_agents import (
     CostInfo,
     DelegationResponse,
     ModelInfo,
+    RunInfo,
     ToolCallResponse,
 )
 from run_agentic.domain.executions import ExecutionRecordStatus
@@ -119,6 +120,13 @@ class ExecutionResponse(BaseModel):
         description=(
             "What a supervisor delegated or was refused, in call order. Present only on "
             "`GET /executions/{id}` and only when there were any."
+        ),
+    )
+    run: RunInfo | None = Field(
+        default=None,
+        description=(
+            "Root executions of a `workflow` supervisor only (`GET /executions/{id}` only): the "
+            "resumable run this execution belongs to."
         ),
     )
 

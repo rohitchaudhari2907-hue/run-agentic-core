@@ -6,7 +6,7 @@
   role's privileges; drift against the models.
 * Downgrade 0005 -> 0004 and re-upgrade, only behind the disposable-database guard.
 
-The database is left at head (0005).
+The database is left at head (0006, which only adds tables).
 """
 
 from uuid import UUID
@@ -111,7 +111,8 @@ def test_the_new_constraints_exist_next_to_the_old_ones(owner_connection: Connec
     }
     owner_connection.rollback()
     assert found >= NEW_CONSTRAINTS
-    assert len(found) == 5 + 14 + len(NEW_CONSTRAINTS)  # revision 0004's 19, then these
+    # revision 0004's 19, then these, then the one check that revision 0006 adds
+    assert len(found) == 5 + 14 + len(NEW_CONSTRAINTS) + 1
 
 
 def test_alembic_check_reports_no_drift(alembic_cfg: Config) -> None:
@@ -270,7 +271,7 @@ async def test_upgrade_from_0004_keeps_every_delegation_readable_as_an_original(
     owner_connection.rollback()
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     after = owner_connection.execute(
         text(f"SELECT {OLD_COLUMNS} FROM run_core.{TABLE} ORDER BY sequence")
     ).all()
@@ -326,7 +327,7 @@ def test_the_guard_blocks_the_0005_downgrade_without_the_disposable_marker(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "0004")
-        assert revisions(owner_connection) == ["0005"]
+        assert revisions(owner_connection) == ["0006"]
         assert scalar(owner_connection, "SELECT count(*) FROM pg_attribute WHERE attname = 'mode' "
                       "AND attrelid = 'run_core.agent_delegations'::regclass") == 1  # fmt: skip
     finally:
@@ -378,7 +379,7 @@ def test_downgrade_keeps_the_rows_and_a_re_upgrade_reads_them_as_originals(
     owner_connection.rollback()
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     assert (
         owner_connection.execute(
             text(f"SELECT attempt, retry_of, mode FROM run_core.{TABLE}")
@@ -391,4 +392,4 @@ def test_downgrade_keeps_the_rows_and_a_re_upgrade_reads_them_as_originals(
 
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]

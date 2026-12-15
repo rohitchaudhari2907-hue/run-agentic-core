@@ -137,7 +137,10 @@ def clean_tables(schema_at_head: None, owner_connection: Connection) -> Iterator
         owner_connection.rollback()
         owner_connection.execute(
             text(
-                "TRUNCATE run_core.agent_delegations, run_core.tool_invocations, run_core.agent_execution_attempts, "
+                "TRUNCATE "
+                "run_core.run_budget_reservations, run_core.workflow_checkpoints, "
+                "run_core.workflow_run_executions, run_core.workflow_runs, "
+                "run_core.execution_requests, run_core.agent_delegations, run_core.tool_invocations, run_core.agent_execution_attempts, "
                 "run_core.agent_executions, run_core.agent_versions, run_core.agents, "
                 "run_core.tool_versions, run_core.tools, "
                 "run_core.prompt_versions, run_core.prompts"

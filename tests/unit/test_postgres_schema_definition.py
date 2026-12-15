@@ -34,6 +34,11 @@ def test_all_tables_live_in_run_core() -> None:
         "run_core.tool_versions",
         "run_core.tool_invocations",
         "run_core.agent_delegations",  # revision 0004
+        "run_core.workflow_runs",  # revision 0006 from here
+        "run_core.workflow_run_executions",
+        "run_core.workflow_checkpoints",
+        "run_core.execution_requests",
+        "run_core.run_budget_reservations",
     }
 
 
@@ -76,6 +81,7 @@ def test_expected_revision_is_the_migration_head_of_a_linear_history() -> None:
         "0003": "0002",
         "0004": "0003",
         "0005": "0004",
+        "0006": "0005",
     }  # one linear chain
     heads = set(revisions) - {down for down in revisions.values() if down}
     assert heads == {EXPECTED_SCHEMA_REVISION}

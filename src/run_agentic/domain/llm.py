@@ -502,6 +502,10 @@ class RunBudget:
     def entries(self) -> Mapping[tuple[str, int], int]:
         return dict(self._held)
 
+    def restore(self, entries: Mapping[tuple[str, int], int]) -> None:
+        """Hold what earlier owners of a resumed run still hold (specification 006, section 10)."""
+        self._held.update(entries)
+
     def for_execution(self, execution_id: str) -> "AttemptBudget":
         return _ExecutionShare(self, execution_id)
 

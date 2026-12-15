@@ -32,6 +32,12 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.DelegateDisabledError: HTTPStatus.CONFLICT,
     domain_errors.DelegateInputInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.DelegationLimitExceededError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.IdempotencyKeyReusedError: HTTPStatus.CONFLICT,
+    domain_errors.ResumeNotReadyError: HTTPStatus.CONFLICT,
+    domain_errors.ResumeInProgressError: HTTPStatus.CONFLICT,
+    domain_errors.ResumeBlockedError: HTTPStatus.CONFLICT,
+    domain_errors.RunAlreadyCompletedError: HTTPStatus.CONFLICT,
+    domain_errors.RunNotResumableError: HTTPStatus.CONFLICT,
     domain_errors.AgentInputInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.AgentNotFoundError: HTTPStatus.NOT_FOUND,
     domain_errors.AgentVersionNotFoundError: HTTPStatus.NOT_FOUND,
@@ -188,6 +194,8 @@ async def _handle_domain_error(request: Request, exc: Exception) -> JSONResponse
     headers = None
     if isinstance(exc, domain_errors.LlmRateLimitedError) and exc.retry_after_seconds is not None:
         headers = {"Retry-After": str(max(1, math.ceil(exc.retry_after_seconds)))}
+    if isinstance(exc, domain_errors.ResumeError) and exc.execution_id is not None:
+        headers = {"X-Execution-ID": exc.execution_id}
     return error_response(
         request,
         status_code=status_code,

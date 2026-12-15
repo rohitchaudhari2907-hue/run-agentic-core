@@ -51,6 +51,7 @@ def delegation_values(delegation: DelegationRecord, version_id: UUID | None) -> 
         "retry_of": delegation.retry_of,
         "mode": delegation.mode.value,
         "compensates": delegation.compensates,
+        "compensates_execution_id": delegation.compensates_execution_id,
     }
 
 
@@ -74,4 +75,5 @@ def delegation_from(row: Mapping[str, Any]) -> DelegationRecord:
         retry_of=row["retry_of"],
         mode=DelegationMode(row["mode"]),
         compensates=row["compensates"],
+        compensates_execution_id=row["compensates_execution_id"],
     )

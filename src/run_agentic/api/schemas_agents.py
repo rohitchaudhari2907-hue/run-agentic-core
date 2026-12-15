@@ -14,6 +14,8 @@ from run_agentic.domain.agent_registry import (
 )
 from run_agentic.domain.agents import ExecutionStatus
 from run_agentic.domain.delegation import DelegationMode, DelegationOutcome
+from run_agentic.domain.executions import ExecutionRecordStatus
+from run_agentic.domain.runs import RunState
 from run_agentic.domain.tools import InvocationOutcome, ToolKind
 
 
@@ -268,6 +270,48 @@ class DelegationResponse(BaseModel):
     compensates: int | None = Field(
         default=None, description="`sequence` of the forward delegation a compensation undoes."
     )
+    compensates_execution_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The execution that holds that forward delegation, when it is not this one: after a "
+            "resume, a compensation undoes a step an earlier execution of the same run completed."
+        ),
+    )
+
+
+class RunInfo(BaseModel):
+    """The resumable run a `workflow` supervisor execution belongs to. Metadata only: the
+    checkpoints behind it are never returned."""
+
+    run_id: UUID = Field(description="The first execution of the run; stable across resumes.")
+    state: RunState = Field(
+        description=(
+            "`running`; `suspended` (resumable); `blocked` (a started step has no confirmed "
+            "success: final); `completed`; `failed`; `expired`."
+        )
+    )
+    ordinal: int = Field(description="1 for the original execution, then one more per resume.")
+    resumed_from: UUID | None = Field(
+        description="The execution this one continued; `null` for the original."
+    )
+    reused_steps: list[str] | None = Field(
+        default=None,
+        description=(
+            "Resume responses only: the steps that succeeded earlier and were not run again."
+        ),
+    )
+
+
+class DuplicateExecutionResponse(BaseModel):
+    """The answer to a repeated `Idempotency-Key` request: nothing was started. History holds no
+    output, so none is returned; read the execution for its status."""
+
+    execution_id: UUID = Field(description="The first execution that used this key.")
+    status: ExecutionRecordStatus | None = Field(
+        description="Its status now (`running` while it is still running)."
+    )
+    run: RunInfo | None = None
+    duplicate: Literal[True] = True
 
 
 class AgentExecuteResponse(BaseModel):
@@ -305,6 +349,9 @@ class AgentExecuteResponse(BaseModel):
     tool_calls: list[ToolCallResponse] | None = Field(
         default=None,
         description="Tool calls and refusals of this run; `null` when there were none.",
+    )
+    run: RunInfo | None = Field(
+        default=None, description="`workflow` supervisors only: the resumable run and its state."
     )
 
 

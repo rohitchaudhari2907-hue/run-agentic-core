@@ -421,7 +421,7 @@ async def test_upgrade_from_0003_keeps_every_row_readable_and_invents_nothing(
     assert snapshot(owner_connection)  # the 0003 helper agrees with this one on the old tables
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     assert snapshot_all(owner_connection) == before  # not one existing value changed
     assert scalar(owner_connection, f"SELECT count(*) FROM run_core.{TABLE}") == 0
     owner_connection.rollback()
@@ -464,7 +464,7 @@ def test_the_guard_blocks_the_0004_downgrade_without_the_disposable_marker(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "0003")
-        assert revisions(owner_connection) == ["0005"]
+        assert revisions(owner_connection) == ["0006"]
         assert scalar(owner_connection, f"SELECT to_regclass('run_core.{TABLE}')")
     finally:
         owner_connection.rollback()
@@ -507,7 +507,7 @@ def test_downgrade_with_data_keeps_the_older_rows_and_reupgrades_empty(
     assert snapshot_all(owner_connection) == before  # the executions keep their rows
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     assert scalar(owner_connection, f"SELECT count(*) FROM run_core.{TABLE}") == 0
     owner_connection.rollback()
     command.check(alembic_cfg)
@@ -515,5 +515,5 @@ def test_downgrade_with_data_keeps_the_older_rows_and_reupgrades_empty(
 
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0005"]
+    assert revisions(owner_connection) == ["0006"]
     assert A1  # imported for the seeded rows

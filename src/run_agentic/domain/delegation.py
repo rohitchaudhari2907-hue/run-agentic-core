@@ -68,6 +68,10 @@ class DelegationRecord:
     mode: DelegationMode = DelegationMode.FORWARD
     compensates: int | None = None
     """The sequence of the forward delegation this one undoes, for a compensation only."""
+    compensates_execution_id: UUID | None = None
+    """The parent that holds that forward delegation, when it is not this record's own parent:
+    a resumed run undoes a step an earlier owner of the same run completed. ``None`` means this
+    record's own parent."""
 
     def __post_init__(self) -> None:
         retry = self.retry_of is not None
@@ -77,7 +81,13 @@ class DelegationRecord:
             and retry == (self.attempt > 1)
             and (self.retry_of is None or self.retry_of < self.sequence)
             and compensation == (self.compensates is not None)
-            and (self.compensates is None or self.compensates < self.sequence)
+            and (
+                self.compensates is None
+                or self.compensates_execution_id is not None
+                or self.compensates < self.sequence
+            )
+            and (self.compensates_execution_id is None or compensation)
+            and self.compensates_execution_id != self.parent_execution_id
             and not (compensation and retry)
         )
         if not valid:
@@ -129,7 +139,10 @@ def links_consistent(
     ):
         return False
     return delegation.compensates is None or (
-        undone is not None and undone.mode is DelegationMode.FORWARD
+        undone is not None
+        and undone.mode is DelegationMode.FORWARD
+        and undone.parent_execution_id
+        == (delegation.compensates_execution_id or delegation.parent_execution_id)
     )
 
 

@@ -7,17 +7,22 @@ typed or exported in a shell.
 
     .venv\\Scripts\\python.exe scripts\\demo\\m6_restart_host.py --port 8000
 
-* Storage is ``run_agentic_test`` (already at revision 0005; this host never migrates). The loader
+* Storage is ``run_agentic_test`` (already at revision 0006; this host never migrates). The loader
   that reads the test credentials refuses a database name that does not end in ``_test``; the
   development database cannot be selected. Nothing secret is printed.
 * ``execution_recovery_grace_seconds`` is 0, so a run is reconciled as soon as its own deadline
   has passed. Recovery runs at every start of this host (the normal startup recovery).
 * The offline ``fake`` provider is enabled (model ``hang`` never answers). No live provider can be.
+* One Python handler, ``nap`` (sleeps ``seconds`` and returns), is registered for the Phase 6
+  walkthrough: a step that uses up a supervisor's time without failing. A step needs half a
+  second of remaining time to start (instead of 0.1), so that the "no time left for the next
+  step" case of the walkthrough is repeatable. Both exist only in this demo host.
 * The process id is written to ``%TEMP%\\m6-restart-host.pid`` so that the walkthrough can end the
   process without a shutdown hook, which is what a crash is.
 """
 
 import argparse
+import asyncio
 import os
 import sys
 import tempfile
@@ -27,8 +32,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+from dataclasses import replace  # noqa: E402
+
 import uvicorn  # noqa: E402
 
+from run_agentic.application.python_handlers import HandlerRequest, HandlerResult  # noqa: E402
 from run_agentic.core.config import Settings  # noqa: E402
 from run_agentic.main import create_app  # noqa: E402
 
@@ -51,6 +59,12 @@ def test_database() -> dict[str, Any]:
     }
 
 
+async def nap(request: HandlerRequest) -> HandlerResult:
+    """Sleeps for ``seconds`` and returns; the Phase 6 walkthrough's slow first step."""
+    await asyncio.sleep(float(request.input.get("seconds", 0)))  # type: ignore[arg-type]
+    return HandlerResult({"napped": True})
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8000)
@@ -64,8 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     PID_FILE.write_text(str(os.getpid()), encoding="ascii")
     print(f"storage: run_agentic_test; open http://127.0.0.1:{args.port}/docs", flush=True)
+    app = create_app(settings, python_handlers={"nap": nap})
+    executor = app.state.container.executor
+    executor._delegation_policy = replace(executor._delegation_policy, min_slice_seconds=0.5)
     uvicorn.run(  # the same selector loop as the launcher (psycopg async needs it on Windows)
-        create_app(settings),
+        app,
         host="127.0.0.1",
         port=args.port,
         log_level="warning",

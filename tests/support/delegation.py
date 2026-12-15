@@ -62,6 +62,7 @@ class Handlers:
             "gated": self.gated,
             "boom": self.boom,
             "storage_down": self.storage_down,
+            "nap": self.nap,
         }
 
     async def gated(self, request: HandlerRequest) -> HandlerResult:
@@ -75,6 +76,12 @@ class Handlers:
             await self.gate(request.agent_key).wait()
         finally:
             self.active -= 1
+        return HandlerResult({"version": request.version, "echo": request.input})
+
+    async def nap(self, request: HandlerRequest) -> HandlerResult:
+        """Echoes after sleeping ``seconds`` (used to leave a supervisor without time for more)."""
+        self.calls.append((request.agent_key, request.version))
+        await asyncio.sleep(float(request.input.get("seconds", 0)))
         return HandlerResult({"version": request.version, "echo": request.input})
 
     async def storage_down(self, request: HandlerRequest) -> HandlerResult:

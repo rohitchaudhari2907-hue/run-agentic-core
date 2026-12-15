@@ -441,6 +441,47 @@ class DelegationContract:
                 again, replace(third, mode=DelegationMode.COMPENSATION, compensates=2)
             )  # names a delegation that is itself a compensation: not a forward one
 
+    async def test_a_compensation_may_undo_a_forward_delegation_of_another_parent(
+        self, history: Any
+    ) -> None:
+        """After a resume the new root undoes a step the earlier root completed (M6 Phase 6)."""
+        earlier = await self.running_parent(history)
+        forward, forward_link = child_of(earlier, 1)
+        await history.create_child(forward, forward_link)
+        await history.mark_delegation_started(forward.execution_id, T0)
+        await history.record_finished(forward.execution_id, completed())
+        later = await self.running_parent(history)
+        undo, undo_link = child_of(later, 1)
+        link = replace(
+            undo_link,
+            mode=DelegationMode.COMPENSATION,
+            compensates=1,
+            compensates_execution_id=earlier.execution_id,
+        )
+
+        assert await history.create_child(undo, link) is True
+
+        (stored,) = await history.list_delegations(later.execution_id)
+        assert (stored.mode, stored.compensates, stored.compensates_execution_id) == (
+            DelegationMode.COMPENSATION,
+            1,
+            earlier.execution_id,
+        )
+        again, second = child_of(later, 2)
+        for wrong in (
+            {"compensates": 9},  # no such delegation under that parent
+            {"compensates_execution_id": later.execution_id},  # "elsewhere" is another parent
+            {"compensates": 1, "compensates_execution_id": UUID(int=77)},  # an unknown parent
+        ):
+            change = {
+                "mode": DelegationMode.COMPENSATION,
+                "compensates": 1,
+                "compensates_execution_id": earlier.execution_id,
+            } | wrong
+            with pytest.raises(ValueError, match=r"retry|compensation|inconsistent"):
+                await history.create_child(again, replace(second, **change))
+        assert len(await history.list_delegations(later.execution_id)) == 1
+
     async def test_a_retry_chain_is_reconciled_without_starting_anything(
         self, history: Any
     ) -> None:

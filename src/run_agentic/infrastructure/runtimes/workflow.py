@@ -24,6 +24,7 @@ import contextlib
 import logging
 from collections import deque
 from collections.abc import Mapping, Sequence
+from uuid import UUID
 
 from run_agentic.application.ports import AgentRuntime, RuntimeDescriptor
 from run_agentic.domain.agent_registry import Agent, AgentConfig, AgentVersion
@@ -117,7 +118,14 @@ class WorkflowRuntime:
             raise  # a timeout is never definitive: nothing is compensated
         except RunAgenticError:
             if self._workflow.on_error is OnError.COMPENSATE:
-                await self._compensate(agents, state)
+                scope = context.tree.run
+                await self._compensate(
+                    agents,
+                    state,
+                    UUID(context.execution_id),
+                    # earlier owners are the run's roots: a nested workflow has its own step names
+                    () if scope is None or context.parent is not None else scope.earlier,
+                )
             raise
 
     async def _run(
@@ -128,9 +136,16 @@ class WorkflowRuntime:
         context: ExecutionContext,
     ) -> AgentResult:
         assert context.tree is not None  # noqa: S101 - checked by the caller
+        # Steps that succeeded under an earlier owner of a resumed run: never executed again.
+        reused = {} if context.tree.run is None else context.tree.run.reused
         for item in self._workflow.items:
             if isinstance(item, ParallelGroup):
-                await self._group(item, state, steps, agents, context.tree.max_parallel)
+                await self._group(item, state, steps, agents, context.tree.max_parallel, reused)
+                continue
+            if item.step_id in reused:
+                if item.handoff:
+                    return AgentResult(data=reused[item.step_id])
+                steps[item.step_id] = {"output": reused[item.step_id]}
                 continue
             if item.handoff:  # terminal: the delegate's output is the supervisor's output
                 output = await self._dispatch(
@@ -165,14 +180,30 @@ class WorkflowRuntime:
             step.delegate, mapped, step=step.step_id, max_attempts=step.max_attempts
         )
 
-    async def _compensate(self, agents: AgentCaller, state: Mapping[str, object]) -> None:
-        """Undo the steps known to have succeeded. Never raises: the original failure stands."""
+    async def _compensate(
+        self,
+        agents: AgentCaller,
+        state: Mapping[str, object],
+        own: UUID,
+        earlier: Sequence[DelegationView],
+    ) -> None:
+        """Undo the steps known to have succeeded. Never raises: the original failure stands.
+
+        ``earlier`` holds the records of the run's earlier owners: a step that one of them
+        completed and this execution reused is undone from that original forward record. A
+        forward delegation that already has a compensation record, whatever its outcome, is never
+        compensated again."""
         try:
             records = await agents.delegations()
         except Exception:  # without the stored outcomes nothing is known: undo nothing
             logger.warning("compensation skipped: the delegation records could not be read")
             return
-        final = _final_attempts(records)
+        final = {**_final_attempts(earlier), **_final_attempts(records)}
+        undone = {
+            (c.compensates_execution_id or c.parent_execution_id, c.compensates)
+            for c in (*earlier, *records)
+            if c.mode is DelegationMode.COMPENSATION
+        }
         if any(record.outcome not in _DEFINITIVE for record in final.values()):
             # A forward step that timed out, was cancelled, has an unknown outcome or is still
             # open may or may not have done its work: compensating around it could be wrong.
@@ -185,8 +216,10 @@ class WorkflowRuntime:
                 undo is None
                 or forward is None
                 or forward.outcome is not DelegationOutcome.SUCCEEDED
+                or (forward.parent_execution_id, forward.sequence) in undone
             ):
                 continue
+            elsewhere = None if forward.parent_execution_id == own else forward.parent_execution_id
             try:
                 mapped = self._compensation_input(step, state)
             except KeyError:
@@ -197,11 +230,16 @@ class WorkflowRuntime:
                         DelegateInputInvalidError(details=[issue]),
                         step=step.step_id,
                         compensates=forward.sequence,
+                        compensates_execution_id=elsewhere,
                     )
                 continue
             try:
                 await agents.compensate(
-                    undo.delegate, mapped, step=step.step_id, compensates=forward.sequence
+                    undo.delegate,
+                    mapped,
+                    step=step.step_id,
+                    compensates=forward.sequence,
+                    compensates_execution_id=elsewhere,
                 )
             except RunAgenticError as error:  # recorded on the delegation; the next one still runs
                 logger.warning(
@@ -227,15 +265,19 @@ class WorkflowRuntime:
         steps: dict[str, object],
         agents: AgentCaller,
         limit: int,
+        reused: Mapping[str, JsonObject],
     ) -> None:
         # Branches read the state as it was before the group: never a sibling's output.
         before = {"input": state["input"], "steps": dict(steps)}
         queue: deque[tuple[int, WorkflowStep, dict[str, object]]] = deque()
+        outcomes: dict[int, JsonObject | BaseException] = {}
         for number, branch in enumerate(group.branches):
+            if branch.step_id in reused:
+                outcomes[number] = reused[branch.step_id]  # succeeded before: not run again
+                continue
             if branch.when is not None and not holds(branch.when, before):
                 continue
             queue.append((number, branch, await self._prepare(agents, branch, before)))
-        outcomes: dict[int, JsonObject | BaseException] = {}
         running: dict[asyncio.Task[JsonObject], int] = {}
         failed = False
         try:
