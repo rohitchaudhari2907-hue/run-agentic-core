@@ -207,6 +207,74 @@ async def test_retention_is_the_only_wall_clock_bound_on_a_run() -> None:
     assert await world.history.load_checkpoints(first.execution_id) is not None  # not yet cleaned
 
 
+async def edge_run(world: World) -> UUID:
+    """nap-1 (a second) then a gated step the test controls; the first execution is suspended."""
+    await world.publish(leaf("nap-1", "nap"))
+    await world.publish(leaf("gated-2", "gated"))
+    await world.publish(leaf("last"))
+    boss = await world.publish(
+        boss_body(
+            [step("nap-1", input={"seconds": "/input/nap"}), step("gated-2"), step("last")],
+            {"answer": ECHO.format("last")},
+            "nap-1",
+            "gated-2",
+            "last",
+        )
+    )
+    with pytest.raises(AgentTimeoutError):
+        await world.run(boss, {"nap": 1.0, "n": "1"})
+    (first,) = await roots_of(world, boss)
+    return first.execution_id
+
+
+async def test_a_resume_claimed_just_before_expiry_may_finish_after_it() -> None:
+    """Expiry decides only whether a resume may be *claimed*. Work already claimed is never cut
+    off by it: it runs to its own deadline and, if it completes, the run completes."""
+    world, clock = timed_world()
+    first = await edge_run(world)
+    executor = world.container.executor
+    run = await run_of(world, first)
+    clock.now = run.expires_at - timedelta(seconds=1)  # one second before the expiry
+
+    resumed = asyncio.create_task(executor.resume(first, correlation_id=CORRELATION))
+    await world.handlers.entry("gated-2").wait()  # claimed, and working
+    clock.now = run.expires_at + timedelta(minutes=5)  # the expiry passes under its feet
+    assert await world.history.expire_runs() == 0  # a running run is never cleaned up
+    assert (await run_of(world, first)).state is RunState.RUNNING
+    world.handlers.gate("gated-2").set()
+    await resumed
+
+    assert (await run_of(world, first)).state is RunState.COMPLETED
+    assert [c for c, _ in world.handlers.calls] == ["nap-1", "gated-2", "last"]
+
+
+async def test_work_past_the_expiry_ends_at_its_own_deadline_and_cannot_be_resumed_again() -> None:
+    """What bounds an execution claimed before the expiry is its own deadline, not the expiry: it
+    ends as `timed_out` at that deadline, the run is suspended past its expiry, a later resume is
+    refused, and the next cleanup clears the checkpoints."""
+    world, clock = timed_world()
+    first = await edge_run(world)
+    executor = world.container.executor
+    run = await run_of(world, first)
+    clock.now = run.expires_at - timedelta(seconds=1)
+
+    resumed = asyncio.create_task(executor.resume(first, correlation_id=CORRELATION))
+    await world.handlers.entry("gated-2").wait()
+    clock.now = run.expires_at + timedelta(minutes=5)
+    await asyncio.sleep(1.1)  # the step finishes, but leaves too little of the 1.5 s for `last`
+    world.handlers.gate("gated-2").set()
+    with pytest.raises(AgentTimeoutError):  # bounded by its own deadline, not by the expiry
+        await resumed
+
+    assert (await run_of(world, first)).state is RunState.SUSPENDED  # still marked resumable...
+    with pytest.raises(RunNotResumableError):  # ...but the claim refuses it: expired
+        await executor.resume(first, correlation_id=CORRELATION)
+    # the refused claim already closed the run; a cleanup pass finds nothing left to do
+    assert (await run_of(world, first)).state is RunState.EXPIRED
+    assert await world.history.expire_runs() == 0
+    assert (await world.history.load_checkpoints(first)).run_input is None
+
+
 # --- 2. compensation across a resume -------------------------------------------------------------
 
 

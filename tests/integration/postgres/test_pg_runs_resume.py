@@ -484,7 +484,7 @@ def test_a_failure_after_a_resume_in_a_new_process_undoes_the_step_the_first_pro
     forward record the first host stored: it ran once, its compensation ran once."""
     client_host = rig.host("first")
     client = Client(client_host)
-    for key, handler in (("first-step", "nap"), ("second-step", "boom"), ("undo-first", "nap")):
+    for key, handler in (("first-step", "hold"), ("second-step", "boom"), ("undo-first", "nap")):
         client.publish(
             "agents",
             {
@@ -527,8 +527,31 @@ def test_a_failure_after_a_resume_in_a_new_process_undoes_the_step_the_first_pro
             },
         },
     )
-    # first-step leaves 0.4 s: too little to start second-step; the resume gets a fresh 3 s
-    status, body, _ = execute(client_host, boss, {"nap": 2.6, "undo": 0})
+    # Coordinated, not guessed: first-step holds until the test releases it, and the test releases
+    # it 0.5 s before the supervisor's *recorded* deadline, leaving too little to start
+    # second-step (a step needs 0.5 s plus the child reserve). The resume gets a fresh 3 s.
+    answer: list[Any] = []
+    worker = threading.Thread(
+        target=lambda: answer.append(execute(client_host, boss, {"nap": 0, "undo": 0})), daemon=True
+    )
+    worker.start()
+    for _ in range(400):
+        if rig.steps():  # first-step has started
+            break
+        time.sleep(0.05)
+    assert rig.steps() == ["first-step"]
+    left = owner_connection.execute(
+        text(
+            "SELECT extract(epoch FROM deadline_at - now()) "
+            "FROM run_core.agent_executions WHERE agent_id = :a"
+        ),
+        {"a": boss},
+    ).scalar_one()
+    owner_connection.rollback()
+    time.sleep(max(0.0, float(left) - 0.5))
+    rig.hold.write_text("release", encoding="utf-8")
+    worker.join(30)
+    status, body, _ = answer[0]
     assert status == 504, body  # first-step used the time: second-step was never started
     parent = only_root(owner_connection, boss)
     assert run_state(owner_connection, parent) == "suspended"
