@@ -166,6 +166,16 @@ class Settings(_SecretSafeSettings):
         pattern=r"^\d{1,6}(\.\d{1,6})?$",
         description="Cost cap shared by all model attempts of one supervisor run; unset: none.",
     )
+    orchestration_max_step_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=3,
+        description=(
+            "The most attempts a workflow step may make, whatever it asks for. 1 switches "
+            "delegation retries off. Only a delegation whose handler provably never started "
+            "is ever retried."
+        ),
+    )
     orchestration_max_depth: int = Field(
         default=3,
         ge=1,

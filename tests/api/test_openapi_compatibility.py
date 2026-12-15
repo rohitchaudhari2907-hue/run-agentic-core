@@ -121,6 +121,7 @@ def test_m6_changes_to_v0_5_0_are_exactly_these(current: dict[str, Any]) -> None
     before, after = released["components"]["schemas"], now["components"]["schemas"]
     assert set(after) - set(before) == {
         "DelegatePinModel",
+        "DelegationMode",
         "DelegationOutcome",
         "DelegationResponse",
         "ParentResponse",

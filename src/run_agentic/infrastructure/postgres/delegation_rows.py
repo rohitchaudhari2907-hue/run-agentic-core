@@ -1,4 +1,4 @@
-"""Rows of ``run_core.agent_delegations`` (revision 0004): metadata only, never payloads."""
+"""Rows of ``run_core.agent_delegations`` (revisions 0004, 0005): metadata, never payloads."""
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -7,7 +7,12 @@ from uuid import UUID
 
 from sqlalchemy import Table
 
-from run_agentic.domain.delegation import DelegationOutcome, DelegationRecord, DelegationState
+from run_agentic.domain.delegation import (
+    DelegationMode,
+    DelegationOutcome,
+    DelegationRecord,
+    DelegationState,
+)
 from run_agentic.domain.errors import ExecutionIdConflictError, RunAgenticError
 from run_agentic.infrastructure.postgres.models import AgentDelegationRow
 
@@ -42,6 +47,10 @@ def delegation_values(delegation: DelegationRecord, version_id: UUID | None) -> 
         "created_at": delegation.created_at,
         "started_at": delegation.started_at,
         "completed_at": delegation.completed_at,
+        "attempt": delegation.attempt,
+        "retry_of": delegation.retry_of,
+        "mode": delegation.mode.value,
+        "compensates": delegation.compensates,
     }
 
 
@@ -61,4 +70,8 @@ def delegation_from(row: Mapping[str, Any]) -> DelegationRecord:
         outcome=None if outcome is None else DelegationOutcome(outcome),
         error_code=row["error_code"],
         completed_at=_utc(row["completed_at"]),
+        attempt=row["attempt"],
+        retry_of=row["retry_of"],
+        mode=DelegationMode(row["mode"]),
+        compensates=row["compensates"],
     )

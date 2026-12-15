@@ -13,7 +13,7 @@ from run_agentic.domain.agent_registry import (
     AgentRole,
 )
 from run_agentic.domain.agents import ExecutionStatus
-from run_agentic.domain.delegation import DelegationOutcome
+from run_agentic.domain.delegation import DelegationMode, DelegationOutcome
 from run_agentic.domain.tools import InvocationOutcome, ToolKind
 
 
@@ -251,6 +251,23 @@ class DelegationResponse(BaseModel):
     error_code: str | None
     created_at: datetime
     completed_at: datetime | None
+    mode: DelegationMode = Field(
+        default=DelegationMode.FORWARD,
+        description="`compensation` for the delegation that undoes a successful step.",
+    )
+    attempt: int = Field(
+        default=1, description="1 for the original delegation; 2 and 3 are retries of it."
+    )
+    retry_of: int | None = Field(
+        default=None,
+        description=(
+            "`sequence` of the attempt this one retries. A retry exists only where RUN had "
+            "positive evidence that the previous attempt never started its handler."
+        ),
+    )
+    compensates: int | None = Field(
+        default=None, description="`sequence` of the forward delegation a compensation undoes."
+    )
 
 
 class AgentExecuteResponse(BaseModel):

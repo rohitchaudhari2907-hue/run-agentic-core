@@ -26,12 +26,13 @@ class _Driver(Exception):
     ("revisions", "reason"),
     [
         ([], "DATABASE_SCHEMA_MISSING"),
-        (["0004"], None),
+        (["0005"], None),
+        (["0004"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # an M6 Phase 4 schema: migrate first
         (["0003"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # an M5 schema: migrate first, never auto
         (["0002"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # an M4 schema: migrate first, never auto
         (["0001"], "DATABASE_SCHEMA_INCOMPATIBLE"),
         (["0000"], "DATABASE_SCHEMA_INCOMPATIBLE"),
-        (["0005"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # written by a newer release
+        (["0006"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # written by a newer release
         (["0002", "0003"], "DATABASE_SCHEMA_INCOMPATIBLE"),  # branched history
     ],
 )

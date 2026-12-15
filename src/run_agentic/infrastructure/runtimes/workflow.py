@@ -10,11 +10,20 @@ Parallel groups (specification 006, section 4.1): at most the run's parallel lim
 at once; once one has failed no new branch is started; branches already started are not cancelled
 but are bounded by the execution deadline; the group then fails with the first failure in
 declaration order. Outputs are merged in declaration order, whatever the finishing order.
+
+Retries and compensation (specification 006, sections 4.2 and 7): a step may ask for
+``max_attempts``; the delegator retries only a delegation whose handler provably never started.
+With ``on_error: compensate`` a definitive failure runs the declared compensations of the steps
+known to have succeeded, one at a time in reverse declaration order (a parallel group counts in
+declaration order, whatever its finishing order). Every compensation is a delegation of its own.
+The failure that started it is always the one raised, whatever the compensations do.
 """
 
 import asyncio
+import contextlib
+import logging
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from run_agentic.application.ports import AgentRuntime, RuntimeDescriptor
 from run_agentic.domain.agent_registry import Agent, AgentConfig, AgentVersion
@@ -23,15 +32,19 @@ from run_agentic.domain.agents import (
     AgentDefinition,
     AgentInput,
     AgentResult,
+    DelegationView,
     ExecutionContext,
 )
+from run_agentic.domain.delegation import DelegationMode, DelegationOutcome
 from run_agentic.domain.errors import (
     AgentExecutionError,
     AgentOutputInvalidError,
+    AgentTimeoutError,
     DelegateInputInvalidError,
     ErrorIssue,
     InvalidAgentConfigurationError,
     OrchestrationUnavailableError,
+    RunAgenticError,
 )
 from run_agentic.domain.json_types import JsonObject
 from run_agentic.domain.orchestration import (
@@ -40,6 +53,7 @@ from run_agentic.domain.orchestration import (
     WORKFLOW_RUNTIME_TYPE,
     Condition,
     ConditionOp,
+    OnError,
     OutputSource,
     ParallelGroup,
     Workflow,
@@ -47,6 +61,14 @@ from run_agentic.domain.orchestration import (
     parse_workflow,
     resolve_pointer,
     workflow_reference_issues,
+)
+
+logger = logging.getLogger(__name__)
+
+# What a forward delegation may have ended as for compensation to be safe: each of these says
+# what happened. Anything else (timed out, cancelled, unknown, still open) may be unfinished.
+_DEFINITIVE = frozenset(
+    {DelegationOutcome.SUCCEEDED, DelegationOutcome.FAILED, DelegationOutcome.NOT_DISPATCHED}
 )
 
 _MAPPING = {"type": "object", "additionalProperties": {"type": "string"}}
@@ -89,6 +111,23 @@ class WorkflowRuntime:
             raise OrchestrationUnavailableError
         steps: dict[str, object] = {}
         state: dict[str, object] = {"input": agent_input.data, "steps": steps}
+        try:
+            return await self._run(state, steps, agents, context)
+        except AgentTimeoutError:
+            raise  # a timeout is never definitive: nothing is compensated
+        except RunAgenticError:
+            if self._workflow.on_error is OnError.COMPENSATE:
+                await self._compensate(agents, state)
+            raise
+
+    async def _run(
+        self,
+        state: dict[str, object],
+        steps: dict[str, object],
+        agents: AgentCaller,
+        context: ExecutionContext,
+    ) -> AgentResult:
+        assert context.tree is not None  # noqa: S101 - checked by the caller
         for item in self._workflow.items:
             if isinstance(item, ParallelGroup):
                 await self._group(item, state, steps, agents, context.tree.max_parallel)
@@ -122,7 +161,64 @@ class WorkflowRuntime:
     async def _dispatch(
         agents: AgentCaller, step: WorkflowStep, mapped: Mapping[str, object]
     ) -> JsonObject:
-        return await agents.invoke(step.delegate, mapped, step=step.step_id)
+        return await agents.invoke(
+            step.delegate, mapped, step=step.step_id, max_attempts=step.max_attempts
+        )
+
+    async def _compensate(self, agents: AgentCaller, state: Mapping[str, object]) -> None:
+        """Undo the steps known to have succeeded. Never raises: the original failure stands."""
+        try:
+            records = await agents.delegations()
+        except Exception:  # without the stored outcomes nothing is known: undo nothing
+            logger.warning("compensation skipped: the delegation records could not be read")
+            return
+        final = _final_attempts(records)
+        if any(record.outcome not in _DEFINITIVE for record in final.values()):
+            # A forward step that timed out, was cancelled, has an unknown outcome or is still
+            # open may or may not have done its work: compensating around it could be wrong.
+            logger.warning("compensation skipped: a forward step has no definitive outcome")
+            return
+        for step in reversed(self._workflow.steps):
+            forward = final.get(step.step_id)
+            undo = step.compensate
+            if (
+                undo is None
+                or forward is None
+                or forward.outcome is not DelegationOutcome.SUCCEEDED
+            ):
+                continue
+            try:
+                mapped = self._compensation_input(step, state)
+            except KeyError:
+                issue = ErrorIssue(("input",), "The mapped value is missing.", "missing")
+                with contextlib.suppress(RunAgenticError):
+                    await agents.refuse(
+                        undo.delegate,
+                        DelegateInputInvalidError(details=[issue]),
+                        step=step.step_id,
+                        compensates=forward.sequence,
+                    )
+                continue
+            try:
+                await agents.compensate(
+                    undo.delegate, mapped, step=step.step_id, compensates=forward.sequence
+                )
+            except RunAgenticError as error:  # recorded on the delegation; the next one still runs
+                logger.warning(
+                    "compensation failed",
+                    extra={"delegate": undo.delegate, "error_code": error.code},
+                )
+
+    @staticmethod
+    def _compensation_input(step: WorkflowStep, state: Mapping[str, object]) -> dict[str, object]:
+        assert step.compensate is not None  # noqa: S101
+        mapped: dict[str, object] = {}
+        for name, pointer in step.compensate.input.items():
+            found, value = resolve_pointer(state, pointer.text)
+            if not found:
+                raise KeyError(name)
+            mapped[name] = value
+        return mapped
 
     async def _group(
         self,
@@ -167,13 +263,14 @@ class WorkflowRuntime:
                 task.cancel()
             if running:
                 await asyncio.wait(running)
+        for number, branch in enumerate(group.branches):  # declaration order, not finishing order
+            done = outcomes.get(number)
+            if done is not None and not isinstance(done, BaseException):
+                steps[branch.step_id] = {"output": done}  # also on failure: undoing may read it
         for number in sorted(outcomes):
             outcome = outcomes[number]
             if isinstance(outcome, BaseException):
                 raise outcome  # the first failure in declaration order
-        for number, branch in enumerate(group.branches):  # declaration order, not finishing order
-            if number in outcomes:
-                steps[branch.step_id] = {"output": outcomes[number]}
 
     async def _output(self, state: Mapping[str, object]) -> dict[str, object]:
         result: dict[str, object] = {}
@@ -193,6 +290,17 @@ class WorkflowRuntime:
         return False, None
 
 
+def _final_attempts(records: Sequence[DelegationView]) -> dict[str, DelegationView]:
+    """The last attempt of each forward step (a retry supersedes the attempt it follows)."""
+    final: dict[str, DelegationView] = {}
+    for record in records:
+        if record.mode is DelegationMode.FORWARD and record.step is not None:
+            held = final.get(record.step)
+            if held is None or record.attempt > held.attempt:
+                final[record.step] = record
+    return final
+
+
 class WorkflowRuntimeProvider:
     runtime_type = WORKFLOW_RUNTIME_TYPE
 
@@ -207,7 +315,18 @@ class WorkflowRuntimeProvider:
         }
         delegate = {
             "type": "object",
-            "properties": {**base, "delegate": {"type": "string"}, "when": condition},
+            "properties": {
+                **base,
+                "delegate": {"type": "string"},
+                "when": condition,
+                "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3},
+                "compensate": {
+                    "type": "object",
+                    "properties": {"delegate": {"type": "string"}, "input": _MAPPING},
+                    "required": ["delegate", "input"],
+                    "additionalProperties": False,
+                },
+            },
             "required": ["id", "delegate", "input"],
             "additionalProperties": False,
         }
@@ -234,8 +353,9 @@ class WorkflowRuntimeProvider:
             runtime_type=self.runtime_type,
             description=(
                 "Declarative supervisor workflow: sequential, conditional and parallel "
-                "delegation to pinned agents, with an optional terminal handoff. "
-                "Execution needs the memory backend for now."
+                "delegation to pinned agents, with an optional terminal handoff, opt-in "
+                "retries of delegations that provably never started, and declared "
+                "compensation (on_error: compensate)."
             ),
             runtime_config_schema={
                 "type": "object",
@@ -251,6 +371,7 @@ class WorkflowRuntimeProvider:
                         "additionalProperties": {"oneOf": [{"type": "string"}, _FIRST_OF]},
                     },
                     "limits": {"type": "object"},
+                    "on_error": {"enum": ["fail", "compensate"]},
                 },
                 "required": ["steps"],
                 "additionalProperties": False,

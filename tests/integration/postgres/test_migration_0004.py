@@ -1,12 +1,16 @@
 """Revision 0004 (M6 delegation records) on the disposable PostgreSQL database.
 
+Run at the current head (0005), which only adds columns and constraints to the same table (their
+own tests: ``test_migration_0005.py``). What revision 0004 introduced is checked as a subset, and
+every insert states the two columns revision 0005 made mandatory.
+
 * Upgrade from 0003 with representative M3-M5 rows already present: every row survives unchanged,
   reads back through the repositories, and gains no invented delegation or parent link.
 * Constraints, trigger and runtime-role privileges of ``agent_delegations``; drift against the
   models; the partial index reconciliation uses.
 * Downgrade 0004 -> 0003 and re-upgrade, only behind the disposable-database guard.
 
-The database is left at head (0004).
+The database is left at head.
 """
 
 from collections.abc import Iterator
@@ -55,6 +59,7 @@ CREATED = {
     "parent_execution_id": f"'{E1}'", "sequence": "1", "depth": "1", "step": "'lookup'",
     "agent_key": "'datapoint-lookup'", "agent_version": "1", "version_id": f"'{V1}'",
     "child_execution_id": f"'{E2}'", "state": "'created'", "created_at": "now()",
+    "attempt": "1", "mode": "'forward'",
 }  # fmt: skip
 STARTED = {"state": "'started'", "started_at": "now()"}
 RESOLVED = {"state": "'resolved'", "outcome": "'succeeded'", "completed_at": "now()"}
@@ -123,7 +128,7 @@ EXPECTED_CONSTRAINTS = {
 }
 
 
-def test_every_constraint_exists_and_nothing_else(owner_connection: Connection) -> None:
+def test_every_constraint_of_revision_0004_exists(owner_connection: Connection) -> None:
     found = {
         name
         for (name,) in owner_connection.execute(
@@ -134,7 +139,7 @@ def test_every_constraint_exists_and_nothing_else(owner_connection: Connection) 
             {"t": TABLE},
         )
     }
-    assert found == EXPECTED_CONSTRAINTS
+    assert found >= EXPECTED_CONSTRAINTS  # revision 0005 adds its own (see its test)
 
 
 def test_the_indexes_support_listing_and_reconciliation(owner_connection: Connection) -> None:
@@ -148,7 +153,7 @@ def test_the_indexes_support_listing_and_reconciliation(owner_connection: Connec
         ).all()
     )
     assert set(rows) == {
-        "pk_agent_delegations",  # parent -> children, in call order
+        "pk_agent_delegations",  # parent -> children, in call order (also serves the 0005 links)
         "uq_agent_delegations_child_execution_id",  # child -> parent
         "ix_agent_delegations_open",
     }
@@ -416,7 +421,7 @@ async def test_upgrade_from_0003_keeps_every_row_readable_and_invents_nothing(
     assert snapshot(owner_connection)  # the 0003 helper agrees with this one on the old tables
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0004"]
+    assert revisions(owner_connection) == ["0005"]
     assert snapshot_all(owner_connection) == before  # not one existing value changed
     assert scalar(owner_connection, f"SELECT count(*) FROM run_core.{TABLE}") == 0
     owner_connection.rollback()
@@ -459,7 +464,7 @@ def test_the_guard_blocks_the_0004_downgrade_without_the_disposable_marker(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "0003")
-        assert revisions(owner_connection) == ["0004"]
+        assert revisions(owner_connection) == ["0005"]
         assert scalar(owner_connection, f"SELECT to_regclass('run_core.{TABLE}')")
     finally:
         owner_connection.rollback()
@@ -502,7 +507,7 @@ def test_downgrade_with_data_keeps_the_older_rows_and_reupgrades_empty(
     assert snapshot_all(owner_connection) == before  # the executions keep their rows
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0004"]
+    assert revisions(owner_connection) == ["0005"]
     assert scalar(owner_connection, f"SELECT count(*) FROM run_core.{TABLE}") == 0
     owner_connection.rollback()
     command.check(alembic_cfg)
@@ -510,5 +515,5 @@ def test_downgrade_with_data_keeps_the_older_rows_and_reupgrades_empty(
 
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0004"]
+    assert revisions(owner_connection) == ["0005"]
     assert A1  # imported for the seeded rows

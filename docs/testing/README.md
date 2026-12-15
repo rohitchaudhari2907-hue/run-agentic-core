@@ -8,5 +8,6 @@
 | M6 Phase 2 delegation (memory mode) | [M6 Phase 2 walkthrough](m6-phase2-delegation-walkthrough.md) | none; run in Swagger |
 | M6 Phase 3 routing, parallel, handoff (memory mode) | [M6 Phase 3 walkthrough](m6-phase3-routing-walkthrough.md) | none; run in Swagger |
 | M6 Phase 4 crash recovery of a supervisor (PostgreSQL test database) | [M6 Phase 4 walkthrough](m6-phase4-restart-walkthrough.md) | `python scripts\demo\m6_restart_host.py` |
+| M6 Phase 5 retries and compensation (PostgreSQL test database) | [M6 Phase 5 walkthrough](m6-phase5-retry-compensation-walkthrough.md) | `python scripts\demo\m6_restart_host.py` (retry and lost-response scenarios: `pytest`, test host) |
 
 Demonstrations use the disposable database `run_agentic_test` or memory, never `run_agentic_db`. The automated suite empties `run_agentic_test`.

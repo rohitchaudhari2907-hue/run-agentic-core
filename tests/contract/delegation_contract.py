@@ -16,6 +16,7 @@ from support.executions import T0, S, completed, failed, make_record
 from run_agentic.domain.agents import ParentLink
 from run_agentic.domain.delegation import (
     ERROR_NOT_STARTED,
+    DelegationMode,
     DelegationOutcome,
     DelegationRecord,
     DelegationState,
@@ -357,6 +358,109 @@ class DelegationContract:
         await history.create_child(child, delegation)
         assert await history.reconcile_stale(timedelta(seconds=60)) == 0
         assert (await history.get(child.execution_id)).status is S.RUNNING
+
+    # --- retries and compensation (M6 Phase 5) -----------------------------------------------
+
+    async def first_attempt(
+        self, history: Any, parent: ExecutionRecord, second: DelegationRecord
+    ) -> DelegationRecord:
+        """Attempt 1 of the step that ``second`` retries: refused, so it has no child."""
+        failed_attempt = DelegationRecord(
+            parent_execution_id=parent.execution_id,
+            sequence=1,
+            depth=1,
+            agent_key=second.agent_key,
+            created_at=T0,
+            step=second.step,
+            version=second.version,
+        ).refused("PERSISTENCE_UNAVAILABLE", T0 + timedelta(seconds=1))
+        assert await history.record_refusal(failed_attempt) is True
+        return failed_attempt
+
+    async def test_a_retry_is_its_own_record_linked_to_the_attempt_it_follows(
+        self, history: Any
+    ) -> None:
+        parent = await self.running_parent(history)
+        child, second = child_of(parent, 2)
+        first = await self.first_attempt(history, parent, second)  # a refusal has no child
+        retry = replace(second, attempt=2, retry_of=1)
+
+        assert await history.create_child(child, retry) is True
+
+        original, again = await history.list_delegations(parent.execution_id)
+        assert original == first
+        assert (original.attempt, original.retry_of, original.child_execution_id) == (1, None, None)
+        assert (again.attempt, again.retry_of, again.mode) == (2, 1, DelegationMode.FORWARD)
+        assert again.child_execution_id == child.execution_id
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"retry_of": 7},  # names nothing
+            {"retry_of": 1, "step": "other-step"},  # a different step
+            {"retry_of": 1, "agent_key": "other-agent"},  # a different agent
+            {"retry_of": 1, "attempt": 3},  # skips an attempt
+        ],
+        ids=["missing", "step", "agent", "skipped"],
+    )
+    async def test_a_retry_that_does_not_follow_its_attempt_is_refused_and_leaves_nothing(
+        self, history: Any, change: dict[str, Any]
+    ) -> None:
+        parent = await self.running_parent(history)
+        child, second = child_of(parent, 2)
+        await self.first_attempt(history, parent, second)
+
+        with pytest.raises(ValueError, match=r"retry|compensation"):  # at construction or storage
+            await history.create_child(child, replace(second, **({"attempt": 2} | change)))
+
+        assert await history.get(child.execution_id) is None
+        assert len(await history.list_delegations(parent.execution_id)) == 1
+
+    async def test_a_compensation_names_the_forward_delegation_it_undoes(
+        self, history: Any
+    ) -> None:
+        parent = await self.running_parent(history)
+        forward, forward_link = child_of(parent, 1)
+        await history.create_child(forward, forward_link)
+        await history.mark_delegation_started(forward.execution_id, T0)
+        await history.record_finished(forward.execution_id, completed())
+        undo, undo_link = child_of(parent, 2)
+        undo_link = replace(undo_link, mode=DelegationMode.COMPENSATION, compensates=1)
+
+        assert await history.create_child(undo, undo_link) is True
+
+        _, stored = await history.list_delegations(parent.execution_id)
+        assert (stored.mode, stored.compensates, stored.attempt) == (
+            DelegationMode.COMPENSATION,
+            1,
+            1,
+        )
+        again, third = child_of(parent, 3)
+        with pytest.raises(ValueError, match=r"retry|compensation"):
+            await history.create_child(
+                again, replace(third, mode=DelegationMode.COMPENSATION, compensates=2)
+            )  # names a delegation that is itself a compensation: not a forward one
+
+    async def test_a_retry_chain_is_reconciled_without_starting_anything(
+        self, history: Any
+    ) -> None:
+        parent = await self.running_parent(history, **self.stale_family())
+        child, second = child_of(parent, 2, **self.stale_family())
+        first = await self.first_attempt(history, parent, second)
+        await history.create_child(child, replace(second, attempt=2, retry_of=1))
+        await history.mark_delegation_started(child.execution_id, T0)
+
+        await history.reconcile_stale(timedelta(seconds=60))
+        once = await history.list_delegations(parent.execution_id)
+        assert await history.reconcile_stale(timedelta(seconds=60)) == 0  # repeat: nothing changes
+        assert await history.list_delegations(parent.execution_id) == once
+
+        assert once[0] == first  # the earlier attempt keeps its own outcome
+        assert (once[1].attempt, once[1].retry_of, once[1].outcome) == (
+            2,
+            1,
+            Outcome.OUTCOME_UNKNOWN,
+        )
 
     def test_uuid_is_used(self) -> None:
         assert UUID(int=1)

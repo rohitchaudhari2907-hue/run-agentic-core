@@ -92,7 +92,7 @@ Child input is validated against the child's schema before the child is created;
 - **Handoff** is a terminal delegation: its output becomes the supervisor's output, must satisfy the supervisor's output schema, and `output` is not used on that path.
 - **Nesting:** a delegate may itself be a supervisor.
 - **State** is the read-only document `{input, steps}`. There is no shared mutable state.
-- **What is accepted today (Phases 1 to 3):** `steps` (1 to 16 in all, branches included), each a delegation `{id, delegate, input, when?}`, a group `{parallel: [2 to 16 delegations]}` or a terminal `{id, handoff, input}`; `output`, a mapping of field name to a pointer or to `{first_of: [1 to 8 pointers]}`; and `limits?`. `compensate` is rejected as unsupported until Phase 5.
+- **What is accepted today (Phases 1 to 3):** `steps` (1 to 16 in all, branches included), each a delegation `{id, delegate, input, when?}`, a group `{parallel: [2 to 16 delegations]}` or a terminal `{id, handoff, input}`; `output`, a mapping of field name to a pointer or to `{first_of: [1 to 8 pointers]}`; and `limits?`. Since Phase 5 a delegation step also accepts `max_attempts` (1 to 3, section 7) and `compensate: {delegate, input}` (section 4.2), and the workflow accepts `on_error` (`fail`, the default, or `compensate`).
 - **Conditions (Phase 3):** `when` is exactly one of `{equals: [pointer, literal]}`, `{not_equals: [pointer, literal]}` or `{exists: pointer}`. A literal is a string (at most 128 characters), a number, a boolean or null, and a number never equals a boolean. A pointer that leads nowhere makes `equals` and `exists` false and `not_equals` true. Conditions read the input and earlier steps only.
 - **`first_of`:** the value of the first listed pointer that exists. A skipped step has no output, so this is how an output joins alternative branches. When none exists the supervisor's output is invalid (`AGENT_OUTPUT_INVALID`).
 - **Handoff placement (checked when the draft is stored and at publication):** the last top-level step; not conditional; not inside a group; its delegate is pinned and an eligible pin (published, not archived, specialist or supervisor, as every pin); and the workflow has no `output`. Its delegate's output schema must equal the supervisor's (`handoff_schema`), because showing that one JSON Schema implies another is not decidable in general; the output is validated again against the supervisor's schema when it runs, and against the delegate's own schema.
@@ -109,6 +109,16 @@ When a branch fails, **no new branch is launched**. Started branches are not can
 ### 4.2 Compensation
 
 A step may declare `compensate: {delegate, input}`. After a definitive workflow failure, compensations of **successful** steps run in reverse order, as ordinary delegations, once, without automatic retry. Steps with an unknown outcome are never compensated automatically. No compensation runs after cancellation, timeout or a crash; history reports what succeeded.
+
+**As built (Phase 5).**
+
+- *Declaring.* `on_error: "compensate"` and at least one `compensate` must appear together (`compensation` at `on_error` otherwise). The compensation delegate must be pinned. Its input may read `/input`, earlier steps and the compensated step's own output (`/steps/<id>/output/...`); it is validated at publication like any step. A handoff cannot declare `compensate`.
+- *Which failures it handles.* A definitive failure of a step or branch: a handler or model error, an invalid output, a refusal, a definite tool failure. It does **not** run after `AGENT_TIMEOUT` (the run has no time left), after cancellation, or after a crash (reconciliation never replays anything).
+- *Which steps.* The run reads its own stored delegation records and takes the final attempt of each forward step. **If any forward record is `timed_out`, `cancelled`, `outcome_unknown` or still open, no compensation runs at all**: an unknown forward outcome is treated conservatively, because the unknown work might still be in flight. Otherwise exactly the steps whose final attempt `succeeded` are compensated.
+- *Order.* Reverse declaration order. The branches of a parallel group are taken in declaration order and then reversed with the rest, one at a time (compensation is sequential; the order is therefore deterministic whatever order branches finished in). A successful branch of a failed group is compensated; the failed branch is not.
+- *Records.* Every compensation is a delegation record with `mode: compensation`, `compensates: <sequence of the forward record>` and the compensated step's `step`; it gets its own child execution and counts against the delegation limit. A compensation whose input cannot be built is recorded as a refusal (`mode: compensation`, no child). A compensation is never retried, whatever the step's `max_attempts`.
+- *Failure of a compensation.* A failed or timed-out compensation is recorded, the remaining compensations still run, and the **original failure is always the error returned**. A compensation shares the run's deadline: when it is exhausted the compensation is recorded as `timed_out` and the original failure is kept.
+- *Reconciliation.* After a crash a compensation that had started reads `outcome_unknown` like any started delegation; neither it nor anything else is replayed, and repeating reconciliation changes nothing.
 
 ## 5. Trusted Python supervisors
 
@@ -148,9 +158,11 @@ The start mark and reconciliation are compare-and-swaps on the same state, so on
 ## 7. Retries
 
 - **Model attempts:** unchanged M4 contract. The gateway retries definitive rejections (for example a rate limit) and never an ambiguous outcome.
-- **Delegations:** off by default; a workflow step may set `max_attempts` up to 3. A retry is allowed **only when the delegate's handler provably never started** and the failure is transient: the delegate could not be read, or the creation or start mark could not be stored. Nothing after the start mark is retried, including timeouts, model errors and tool errors.
+- **Delegations:** off by default; a workflow step may set `max_attempts` up to 3, further capped by the operator setting `RUN_AGENTIC_ORCHESTRATION_MAX_STEP_ATTEMPTS` (1 to 3, default 3; 1 disables retries everywhere). A retry is allowed **only when the delegate's handler provably never started** and the failure is transient: the delegate could not be read, or the creation or start mark could not be stored. Nothing after the start mark is retried, including timeouts, model errors and tool errors.
 - Deterministic refusals (not permitted, invalid input, disabled, archived, limits) are never retried.
 - Each retry is a new delegation record with `retry_of`, and counts against the run's delegation limit.
+
+**As built (Phase 5).** Positive evidence is all of: (1) the failure is a storage-unavailable error raised by RUN itself; (2) the child's start mark was never written in this process (`ChildStart.invoked` is false; it turns true only after the mark is committed, just before the handler is called); and (3) the first attempt is **durably confirmed** `not_dispatched`: its refusal was stored, or, if its child had been created, the stored record reads `not_dispatched`. If the attempt cannot be recorded, RUN **fails closed**: it raises the original error and starts no further attempt, so an untraceable retry never exists. A missing record alone is not evidence. Each retry has its own delegation record (`attempt` 2 or 3, `retry_of` = the sequence of the attempt it follows, even when that attempt has no child), is checked against the original deadline, the tree's delegation limit and the shared budget again, and waits 0.05 s. Python supervisors get no retries. Provider retries remain the gateway's (ADR-0016/0017); tool calls are never retried: a lost tool response is `TOOL_OUTCOME_UNKNOWN`, one receipt, no retry and no compensation.
 
 A missing tool record, a tool or agent marked idempotent, or an idempotency key alone is **not** sufficient evidence to replay work that may have been delivered.
 
@@ -299,15 +311,16 @@ The operator opens `GET /api/v1/executions/E1` (provisional fields):
 - `POST /api/v1/executions/{id}/resume`; optional `Idempotency-Key` on execute (section 11.1).
 - Errors keep the existing envelope `{"error": {code, message, correlation_id, details}}`. It has no execution ID field; find a failed run by listing executions for the agent and matching `correlation_id`.
 - New codes: `ORCHESTRATION_UNAVAILABLE`, `AGENT_DISABLED`, `DELEGATE_NOT_PERMITTED` (403), `DELEGATE_NOT_EXECUTABLE`, `DELEGATE_DISABLED`, `DELEGATE_INPUT_INVALID` (422), `DELEGATION_LIMIT_EXCEEDED`, `IDEMPOTENCY_KEY_REUSED` (409), `RESUME_NOT_READY`, `RESUME_IN_PROGRESS`, `RESUME_BLOCKED`, `RUN_ALREADY_COMPLETED`, `RUN_NOT_RESUMABLE`.
-- Settings that exist: `RUN_AGENTIC_DISABLED_AGENTS` and `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (1-10, default 3), `_MAX_DELEGATIONS` (1-64, 16), `_MAX_PARALLEL_BRANCHES` (1-16, 4), `_MAX_COST_PER_RUN_USD` (unset). Later: `_CHECKPOINT_RETENTION_SECONDS`, `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS`.
+- Settings that exist: `RUN_AGENTIC_DISABLED_AGENTS` and `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (1-10, default 3), `_MAX_DELEGATIONS` (1-64, 16), `_MAX_PARALLEL_BRANCHES` (1-16, 4), `_MAX_STEP_ATTEMPTS` (1-3, 3; Phase 5), `_MAX_COST_PER_RUN_USD` (unset). Delegation responses gain `mode` (`forward`/`compensation`), `attempt`, `retry_of` and `compensates` (Phase 5). Later: `_CHECKPOINT_RETENTION_SECONDS`, `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS`.
 - Status codes: `AGENT_DISABLED`, `DELEGATE_NOT_EXECUTABLE` and `DELEGATE_DISABLED` are 409; `DELEGATE_NOT_PERMITTED` 403; `DELEGATE_INPUT_INVALID` and `DELEGATION_LIMIT_EXCEEDED` 422. `delegations` is returned by the execute response and by `GET /executions/{id}`, not by the list.
 
 ## 14. Persistence
 
 Revision `0003` already allows the three roles, an additional `delegates` key in `agent_versions.config`, and child runs as ordinary execution rows with their own attempts and tool calls. It cannot list refused delegations, find a child's parent, or close them atomically on reconciliation.
 
-- **`0004` (Phase 4, built):** `agent_delegations`: primary key parent execution and sequence; step, target key, version and version ID, unique nullable child execution ID, depth, state `created`/`started`/`resolved`, outcome, safe error code, three timestamps; no payload column; a partial index of unresolved links for reconciliation; a trigger that allows only forward transitions and never changes a resolved row; `SELECT, INSERT, UPDATE` for the runtime role only. **Deviation from the plan above, recorded here:** `run_id`, `mode` and `retry_of` are not in `0004` (nothing writes them before Phases 5 and 6; they are added by `0005`, additively), and `run_budget_reservations` is deferred to `0005` as well: a reservation can only be read after a restart by a resume, which arrives in Phase 6, so a table in `0004` would be written and never read. The shared budget stays in process memory, as in Phases 2 and 3.
-- **`0005` (Phase 6):** `workflow_runs` (state, owner execution, fencing number, expiry), `workflow_checkpoints`, `execution_requests` (idempotency).
+- **`0004` (Phase 4, built):** `agent_delegations`: primary key parent execution and sequence; step, target key, version and version ID, unique nullable child execution ID, depth, state `created`/`started`/`resolved`, outcome, safe error code, three timestamps; no payload column; a partial index of unresolved links for reconciliation; a trigger that allows only forward transitions and never changes a resolved row; `SELECT, INSERT, UPDATE` for the runtime role only. **Deviation from the plan above, recorded here:** `run_id`, `mode` and `retry_of` are not in `0004` (nothing writes them before Phases 5 and 6), and `run_budget_reservations` is deferred as well: a reservation can only be read after a restart by a resume, which arrives in Phase 6, so a table in `0004` would be written and never read. The shared budget stays in process memory, as in Phases 2 and 3.
+- **`0005` (Phase 5, built):** additive columns on `agent_delegations`: `attempt` (1 to 3), `retry_of`, `mode` (`forward`/`compensation`) and `compensates`, backfilled for existing rows (`attempt` 1, `mode` forward, links null; defaults then dropped, so every writer states them). Composite foreign keys `(parent_execution_id, retry_of)` and `(parent_execution_id, compensates)` to the same table, so a link can only name a record of the same parent; checks: attempt range, `retry_shape` (attempt 1 has no `retry_of`, later attempts have one), `retry_order` (it points to an earlier sequence), compensation shape and order, and a compensation is never a retry. The trigger function is replaced so the four new columns, like the rest of the identity of a record, are immutable. The guarded downgrade restores the `0004` function and drops the columns (disposable database only). **Where the earlier deferrals went:** `mode` and `retry_of` are in `0005` (they are consumed by Phase 5); `run_id`, `run_budget_reservations`, checkpoints and request idempotency are Phase 6 and use `0006`. The docstring of the committed `0004` file still says these arrive with `0005`: committed history is not rewritten, this section is authoritative. Existing `0004` rows stay readable (attempt 1, forward).
+- **`0006` (Phase 6, reserved):** `run_id`, `run_budget_reservations`, `workflow_runs` (state, owner execution, fencing number, expiry), `workflow_checkpoints`, `execution_requests` (idempotency).
 
 `agent_executions` does not change. Upgrades are additive; downgrades are destructive and guarded as in `0001`-`0003`. Migrations remain explicit commands.
 
@@ -321,9 +334,9 @@ Revision `0003` already allows the three roles, an additional `delegates` key in
 | 1 | Roles, `delegates` pins, `workflow` configuration validation, publication checks | supervisors can be published, not executed |
 | 2 | `AgentDelegator`, sequential `workflow`, `HandlerRequest.agents`, disablement, limits, memory records and API | the user story in Swagger, memory mode |
 | 3 | Conditions, parallel, nesting, handoff, router enum, fake `choose` | execution shapes complete in memory |
-| 4 | Revision `0004`, PostgreSQL delegations (reservations moved to `0005`), tree reconciliation, process-kill tests | durable execution tree |
-| 5 | Pre-dispatch retries, compensation | failure handling |
-| 6 | Revision `0005`, checkpoint and resume, request deduplication | roadmap acceptance coverable |
+| 4 | Revision `0004`, PostgreSQL delegations, tree reconciliation, process-kill tests (done) | durable execution tree |
+| 5 | Revision `0005`, pre-dispatch retries, `on_error` and compensation (built, awaiting acceptance) | failure handling |
+| 6 | Revision `0006` (`run_id`, reservations, checkpoints, request idempotency), checkpoint and resume, request deduplication | roadmap acceptance coverable |
 | 7 | Demo script, walkthrough, acceptance review, version `0.6.0` | awaiting release approval |
 
 Until Phase 2 every supervisor execution was refused; until Phase 4 it was refused in PostgreSQL mode (`ORCHESTRATION_UNAVAILABLE`). Since Phase 4 supervisors execute on both backends. Every phase: full suite and Ruff, coverage at least 90%, offline providers and loopback services only, M5 demonstration still passing, `run_agentic_db` untouched.
@@ -386,9 +399,23 @@ Evidence: `tests/unit/test_workflow_shapes.py`, `tests/api/test_workflow_shapes_
 
 Evidence: `tests/contract/delegation_contract.py` (memory: `test_in_memory_delegations.py`; PostgreSQL: `test_pg_delegation_contract.py`), `test_migration_0004.py`, `test_pg_delegation_concurrency.py`, `test_pg_delegation_restart.py`, `test_pg_supervisors.py`, and the walkthrough [m6-phase4-restart-walkthrough.md](../testing/m6-phase4-restart-walkthrough.md). In `test_pg_delegation_restart.py` the kill of the host process is real in every test and the remote service's receipt count stays at one. **One window is injected and labelled so in the test:** a process crash cannot leave a finished child beside an open link (one transaction writes both), so that case is produced by a direct SQL write to the child's record and shown to reconcile from the child's outcome.
 
-**Not done in Phase 4:** run IDs, delegation retries and compensation (Phase 5); checkpoints, resume, request deduplication and reservations (Phase 6, revision `0005`); `run_agentic_db` is not migrated.
+**Not done in Phase 4:** run IDs, delegation retries and compensation (Phase 5); checkpoints, resume, request deduplication and reservations (Phase 6); `run_agentic_db` is not migrated.
+
+### 15.5 Phase 5 acceptance criteria
+
+1. Revision `0005` upgrades a populated `0004` database; old rows read as attempt 1, forward; grants, constraints, trigger immutability and drift are checked; the guarded downgrade and re-upgrade work on the disposable database only. The committed `0004` migration is unchanged.
+2. A retry happens only on positive evidence that the handler never started (section 7), once per attempt with its own linked record, within the original deadline, attempt limit, tree limits and budget. A failure that cannot be recorded stops the run with no further attempt. Validation, permission, archived and disabled refusals are never retried.
+3. `on_error: compensate` runs declared compensations in the order and under the conditions of section 4.2, records each, keeps the original failure, and treats an unknown forward outcome conservatively.
+4. Neither retry nor compensation replays an uncertain call; a lost tool response gives one receipt, no retry, no compensation; repeated reconciliation changes nothing.
+5. Memory and PostgreSQL pass the same delegation contract; a fresh process reads the saved chain.
+
+Evidence: `tests/unit/test_delegation_retries_and_compensation.py`, `tests/unit/domain/test_orchestration_domain.py`, `tests/api/test_delegation_retries_api.py`, the retry and compensation cases of `tests/contract/delegation_contract.py` (memory and PostgreSQL), `test_migration_0005.py`, and `test_pg_delegation_retries.py`. **Labelled injections:** the transient storage failure before the handler (`FlakyDelegations` in `tests/support/delegation.py`) is a deterministic injection in the test process, then read from a separate server process; it cannot be produced from outside the process. The lost response is real: an independent loopback receiver counts receipts. The kill during a compensation is a real process kill. Walkthrough: [m6-phase5-retry-compensation-walkthrough.md](../testing/m6-phase5-retry-compensation-walkthrough.md).
+
+**Not done in Phase 5:** run IDs, checkpoints, resume, request deduplication and reservations (Phase 6, revision `0006`); retries and compensation for Python supervisors; `run_agentic_db` is not migrated.
 
 ## 16. Walkthrough
+
+Phase 5 (retries and compensation): [docs/testing/m6-phase5-retry-compensation-walkthrough.md](../testing/m6-phase5-retry-compensation-walkthrough.md) (section 16.5 below).
 
 ### 16.1 Phase 1: pin, refuse, publish
 

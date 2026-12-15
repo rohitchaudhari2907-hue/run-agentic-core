@@ -173,7 +173,7 @@ async def test_upgrade_from_0001_keeps_every_m3_row_readable_and_invents_nothing
     owner_connection.rollback()  # no open transaction may hold a lock while Alembic alters tables
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0004"]
+    assert revisions(owner_connection) == ["0005"]
     after = [
         tuple(r)
         for r in owner_connection.execute(
@@ -443,7 +443,7 @@ def test_the_guard_blocks_the_0002_downgrade_without_the_disposable_marker(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "0001")
-        assert revisions(owner_connection) == ["0004"]
+        assert revisions(owner_connection) == ["0005"]
         assert scalar(owner_connection, "SELECT to_regclass('run_core.agent_execution_attempts')")
     finally:
         owner_connection.rollback()
@@ -505,7 +505,7 @@ def test_downgrade_to_0001_restores_the_old_rules_then_reupgrades_cleanly(
 
     owner_connection.rollback()  # release the locks taken by the reads above
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0004"]
+    assert revisions(owner_connection) == ["0005"]
     owner_connection.rollback()
     command.check(alembic_cfg)  # the re-created schema matches the models again
     clear_business_tables(owner_connection)
@@ -514,4 +514,4 @@ def test_downgrade_to_0001_restores_the_old_rules_then_reupgrades_cleanly(
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     """Leave the disposable database at head, verified."""
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0004"]
+    assert revisions(owner_connection) == ["0005"]

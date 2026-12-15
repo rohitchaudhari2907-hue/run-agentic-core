@@ -28,7 +28,7 @@ REGISTRY_TABLES = (  # added by revisions 0003 and 0004; their constraints are l
     "prompts", "prompt_versions", "tools", "tool_versions", "tool_invocations",
     "agent_delegations",
 )  # fmt: skip
-HEAD = "0004"
+HEAD = "0005"
 pytestmark = pytest.mark.usefixtures("schema_at_head")
 
 

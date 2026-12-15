@@ -201,7 +201,7 @@ def test_a_draft_refuses_bad_shape_and_bad_roles(api: TestClient) -> None:
     duplicate = supervisor("x-three", ("aa", 1), ("aa", 2))
     assert issues(api.post(AGENTS, json=duplicate)) == [(["delegates", 1, "key"], "duplicate")]
     unsupported = supervisor("x-four", ("aa", 1))
-    unsupported["config"]["runtime_config"]["steps"][0]["compensate"] = {}
+    unsupported["config"]["runtime_config"]["steps"][0]["retries"] = 3
     assert issues(api.post(AGENTS, json=unsupported)) == [
         (["runtime_config", "steps", 0], "extra_forbidden")
     ]

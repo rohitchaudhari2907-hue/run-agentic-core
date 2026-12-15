@@ -263,26 +263,26 @@ def altered_revision(connection: Connection, statement: str, restore: str) -> It
     ("statement", "restore", "reason"),
     [
         pytest.param(
+            "UPDATE run_core.alembic_version SET version_num = '0006'",
             "UPDATE run_core.alembic_version SET version_num = '0005'",
-            "UPDATE run_core.alembic_version SET version_num = '0004'",
             "DATABASE_SCHEMA_INCOMPATIBLE",
             id="newer-schema",
         ),
         pytest.param(
             "UPDATE run_core.alembic_version SET version_num = '0002'",
-            "UPDATE run_core.alembic_version SET version_num = '0004'",
+            "UPDATE run_core.alembic_version SET version_num = '0005'",
             "DATABASE_SCHEMA_INCOMPATIBLE",
-            id="old-schema-needs-the-0004-migration",
+            id="old-schema-needs-the-0005-migration",
         ),
         pytest.param(
             "UPDATE run_core.alembic_version SET version_num = '0000'",
-            "UPDATE run_core.alembic_version SET version_num = '0004'",
+            "UPDATE run_core.alembic_version SET version_num = '0005'",
             "DATABASE_SCHEMA_INCOMPATIBLE",
             id="older-schema",
         ),
         pytest.param(
             "DELETE FROM run_core.alembic_version",
-            "INSERT INTO run_core.alembic_version (version_num) VALUES ('0004')",
+            "INSERT INTO run_core.alembic_version (version_num) VALUES ('0005')",
             "DATABASE_SCHEMA_MISSING",
             id="no-revision-row",
         ),
@@ -353,7 +353,7 @@ def test_the_runtime_role_passes_the_startup_checks(
         finally:
             await database.aclose()
 
-    run_async(verify())  # no exception: not a superuser, no CREATE anywhere, revision 0004
+    run_async(verify())  # no exception: not a superuser, no CREATE anywhere, revision 0005
 
 
 def test_startup_reconciles_only_after_verification_and_uses_the_grace_period(
@@ -518,7 +518,7 @@ def test_readiness_reports_an_incompatible_schema_while_the_service_stays_live(
         with altered_revision(
             owner_connection,
             "UPDATE run_core.alembic_version SET version_num = '0002'",
-            "UPDATE run_core.alembic_version SET version_num = '0004'",
+            "UPDATE run_core.alembic_version SET version_num = '0005'",
         ):
             error = assert_not_ready(client, within=3.0)
             assert [(d["loc"][0], d["msg"]) for d in error["details"]] == [

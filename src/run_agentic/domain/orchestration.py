@@ -1,9 +1,9 @@
 """Supervisor rules and the declarative workflow definition (specification 006, pure domain).
 
-Only what is implemented is accepted: delegation steps with optional conditions, parallel
-groups, one terminal handoff, an output mapping and lower limits. Compensation is refused as an
-unknown field until the phase that executes it. Problems are reported by location; submitted
-values are never echoed.
+Only what is implemented is accepted: delegation steps with optional conditions, retries
+(``max_attempts``) and compensation (``compensate``, ``on_error``), parallel groups, one terminal
+handoff, an output mapping and lower limits. Problems are reported by location; submitted values
+are never echoed.
 """
 
 import re
@@ -26,6 +26,7 @@ MAX_POINTER_LENGTH: Final = 256
 MAX_PARALLEL_BRANCHES: Final = 16
 MAX_LITERAL_LENGTH: Final = 128
 MAX_FIRST_OF: Final = 8
+MAX_STEP_ATTEMPTS: Final = 3
 
 _INDEX = re.compile(r"^(0|[1-9][0-9]{0,8})$")
 _STEP_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -63,6 +64,21 @@ class Condition:
     literal: str | int | bool | None = None
 
 
+class OnError(StrEnum):
+    FAIL = "fail"
+    """A failed step fails the run. Nothing is undone."""
+    COMPENSATE = "compensate"
+    """After a definitive failure, the declared compensations of successful steps run."""
+
+
+@dataclass(frozen=True, slots=True)
+class Compensation:
+    """The delegation that undoes a step. It reads the input, the steps that ran, and its own."""
+
+    delegate: str
+    input: Mapping[str, Pointer]
+
+
 @dataclass(frozen=True, slots=True)
 class WorkflowStep:
     step_id: str
@@ -71,6 +87,9 @@ class WorkflowStep:
     when: Condition | None = None
     handoff: bool = False
     """The terminal step: its output is the supervisor's output."""
+    max_attempts: int = 1
+    """1 (no retry) to 3. A retry needs positive evidence that the handler never started."""
+    compensate: Compensation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +125,7 @@ class Workflow:
     items: tuple[WorkflowItem, ...]
     output: Mapping[str, OutputSource]
     limits: WorkflowLimits = WorkflowLimits()
+    on_error: OnError = OnError.FAIL
 
     @property
     def steps(self) -> tuple[WorkflowStep, ...]:
@@ -222,8 +242,9 @@ def _step(raw: object, loc: Location, *, seen: set[str], in_group: bool) -> Work
         raise _invalid((*loc, "handoff"), "A handoff cannot be inside a parallel group.", "handoff")
     if handoff and "when" in raw:
         raise _invalid((*loc, "when"), "A handoff cannot be conditional.", "handoff")
+    optional = ("when", "max_attempts", "compensate")
     step = _fields(
-        {name: value for name, value in raw.items() if name != "when"},
+        {name: value for name, value in raw.items() if name not in optional},
         loc,
         ("id", target_field, "input"),
     )
@@ -237,7 +258,29 @@ def _step(raw: object, loc: Location, *, seen: set[str], in_group: bool) -> Work
         raise _invalid((*loc, target_field), "Not an agent key.", "pattern")
     when = _condition(raw["when"], (*loc, "when")) if "when" in raw else None
     mapped = _mapping(step["input"], (*loc, "input"))
-    return WorkflowStep(step_id, delegate, mapped, when, handoff=handoff)
+    attempts = (
+        _attempts(raw["max_attempts"], (*loc, "max_attempts")) if "max_attempts" in raw else 1
+    )
+    if handoff and "compensate" in raw:
+        raise _invalid((*loc, "compensate"), "A handoff cannot be compensated.", "handoff")
+    undo = _compensation(raw["compensate"], (*loc, "compensate")) if "compensate" in raw else None
+    return WorkflowStep(
+        step_id, delegate, mapped, when, handoff=handoff, max_attempts=attempts, compensate=undo
+    )
+
+
+def _attempts(value: object, loc: Location) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_STEP_ATTEMPTS:
+        raise _invalid(loc, f"Must be a whole number from 1 to {MAX_STEP_ATTEMPTS}.", "limit")
+    return value
+
+
+def _compensation(raw: object, loc: Location) -> Compensation:
+    fields = _fields(raw, loc, ("delegate", "input"))
+    delegate = fields["delegate"]
+    if not isinstance(delegate, str) or not AGENT_KEY_PATTERN.fullmatch(delegate):
+        raise _invalid((*loc, "delegate"), "Not an agent key.", "pattern")
+    return Compensation(delegate, _mapping(fields["input"], (*loc, "input")))
 
 
 def _limits(raw: object) -> WorkflowLimits:
@@ -262,7 +305,7 @@ def parse_workflow(runtime_config: JsonObject) -> Workflow:
     """Parse the shape of a ``workflow`` configuration. References are checked at publication."""
     if not isinstance(runtime_config, Mapping):
         raise _invalid((), "Must be an object.", "type_error")
-    if set(runtime_config) - {"steps", "output", "limits"}:
+    if set(runtime_config) - {"steps", "output", "limits", "on_error"}:
         raise _invalid((), "Unknown or not yet supported field.", "extra_forbidden")
     if "steps" not in runtime_config:
         raise _invalid(("steps",), "Field required.", "missing")
@@ -305,7 +348,25 @@ def parse_workflow(runtime_config: JsonObject) -> Workflow:
         else _output_mapping(runtime_config["output"], ("output",))
     )
     limits = _limits(runtime_config["limits"]) if "limits" in runtime_config else WorkflowLimits()
-    return Workflow(tuple(items), output, limits)
+    on_error = _on_error(runtime_config.get("on_error", OnError.FAIL.value))
+    declared = any(step.compensate is not None for item in items for step in _steps_of(item))
+    if declared and on_error is not OnError.COMPENSATE:
+        msg = "A step declares 'compensate' but 'on_error' is not 'compensate'."
+        raise _invalid(("on_error",), msg, "compensation")
+    if on_error is OnError.COMPENSATE and not declared:
+        raise _invalid(("on_error",), "No step declares 'compensate'.", "compensation")
+    return Workflow(tuple(items), output, limits, on_error)
+
+
+def _steps_of(item: WorkflowItem) -> tuple[WorkflowStep, ...]:
+    return item.branches if isinstance(item, ParallelGroup) else (item,)
+
+
+def _on_error(value: object) -> OnError:
+    try:
+        return OnError(value)
+    except ValueError:
+        raise _invalid(("on_error",), "Must be 'fail' or 'compensate'.", "enum") from None
 
 
 def resolve_pointer(document: object, pointer: str) -> tuple[bool, object]:
@@ -346,6 +407,15 @@ def workflow_reference_issues(workflow: Workflow, pinned_keys: frozenset[str]) -
             check(pointer, (*loc, "input", name))
         if step.when is not None:
             check(step.when.pointer, (*loc, "when"))
+        if (undo := step.compensate) is not None:
+            if undo.delegate not in pinned_keys:
+                where = (*loc, "compensate", "delegate")
+                msg = "This agent is not pinned in 'delegates'."
+                issues.append(ErrorIssue(where, msg, "not_pinned"))
+            earlier.add(step.step_id)  # a compensation may read the output of its own step
+            for name, pointer in undo.input.items():
+                check(pointer, (*loc, "compensate", "input", name))
+            earlier.discard(step.step_id)
 
     for index, item in enumerate(workflow.items):
         loc: Location = ("steps", index)

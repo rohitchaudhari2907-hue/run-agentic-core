@@ -7,7 +7,7 @@ typed or exported in a shell.
 
     .venv\\Scripts\\python.exe scripts\\demo\\m6_restart_host.py --port 8000
 
-* Storage is ``run_agentic_test`` (already at revision 0004; this host never migrates). The loader
+* Storage is ``run_agentic_test`` (already at revision 0005; this host never migrates). The loader
   that reads the test credentials refuses a database name that does not end in ``_test``; the
   development database cannot be selected. Nothing secret is printed.
 * ``execution_recovery_grace_seconds`` is 0, so a run is reconciled as soon as its own deadline

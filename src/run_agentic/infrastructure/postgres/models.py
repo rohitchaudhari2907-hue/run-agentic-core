@@ -574,7 +574,7 @@ class ToolInvocationRow(Base):
 
 
 class AgentDelegationRow(Base):
-    """One delegation of a supervisor execution (revision 0004, specification 006 section 6).
+    """One delegation of a supervisor execution (revisions 0004 and 0005, specification 006).
 
     Keyed ``(parent_execution_id, sequence)``. A delegation that created a child names it in the
     unique ``child_execution_id`` and is the **only** place a parent link is stored; a refusal
@@ -610,9 +610,42 @@ class AgentDelegationRow(Base):
     created_at: Mapped[datetime] = mapped_column(_UTC)
     started_at: Mapped[datetime | None] = mapped_column(_UTC)
     completed_at: Mapped[datetime | None] = mapped_column(_UTC)
+    attempt: Mapped[int] = mapped_column(SmallInteger)
+    retry_of: Mapped[int | None] = mapped_column(Integer)
+    mode: Mapped[str] = mapped_column(String(12))
+    compensates: Mapped[int | None] = mapped_column(Integer)
 
     __table_args__ = (
         UniqueConstraint("child_execution_id", name="uq_agent_delegations_child_execution_id"),
+        ForeignKeyConstraint(
+            ["parent_execution_id", "retry_of"],
+            [
+                f"{SCHEMA}.agent_delegations.parent_execution_id",
+                f"{SCHEMA}.agent_delegations.sequence",
+            ],
+            name="fk_agent_delegations_retry_of",
+            ondelete="RESTRICT",
+            onupdate="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["parent_execution_id", "compensates"],
+            [
+                f"{SCHEMA}.agent_delegations.parent_execution_id",
+                f"{SCHEMA}.agent_delegations.sequence",
+            ],
+            name="fk_agent_delegations_compensates",
+            ondelete="RESTRICT",
+            onupdate="RESTRICT",
+        ),
+        CheckConstraint("attempt BETWEEN 1 AND 3", name="attempt_range"),
+        CheckConstraint("(attempt = 1) = (retry_of IS NULL)", name="retry_shape"),
+        CheckConstraint("retry_of IS NULL OR retry_of < sequence", name="retry_order"),
+        CheckConstraint("mode IN ('forward', 'compensation')", name="mode"),
+        CheckConstraint(
+            "(mode = 'compensation') = (compensates IS NOT NULL)", name="compensation_shape"
+        ),
+        CheckConstraint("compensates IS NULL OR compensates < sequence", name="compensation_order"),
+        CheckConstraint("mode <> 'compensation' OR attempt = 1", name="compensation_not_retried"),
         Index(
             "ix_agent_delegations_open",
             "child_execution_id",

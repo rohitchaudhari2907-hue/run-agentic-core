@@ -3,7 +3,7 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -124,19 +124,59 @@ class RunTree:
         self.slots.release()
 
 
+class DelegationView(Protocol):
+    """The part of a stored delegation record a supervisor may read (see ``DelegationRecord``)."""
+
+    @property
+    def sequence(self) -> int: ...
+    @property
+    def step(self) -> str | None: ...
+    @property
+    def attempt(self) -> int: ...
+    @property
+    def mode(self) -> StrEnum: ...
+    @property
+    def outcome(self) -> StrEnum | None: ...
+
+
 class AgentCaller(Protocol):
     """How a supervisor execution delegates. It is closed when that execution ends."""
 
     async def invoke(
-        self, key: str, arguments: Mapping[str, object], *, step: str | None = None
+        self,
+        key: str,
+        arguments: Mapping[str, object],
+        *,
+        step: str | None = None,
+        max_attempts: int = 1,
     ) -> JsonObject:
-        """Run the pinned version of ``key`` and return its validated output (untrusted data)."""
+        """Run the pinned version of ``key`` and return its validated output (untrusted data).
+
+        ``max_attempts`` above 1 allows a retry of a delegation whose handler provably never
+        started (workflow steps only; never of anything that may have been delivered)."""
+        ...
+
+    async def compensate(
+        self, key: str, arguments: Mapping[str, object], *, step: str, compensates: int
+    ) -> JsonObject:
+        """Run the compensation of the successful step ``step`` (forward delegation
+        ``compensates``): once, never retried."""
+        ...
+
+    async def delegations(self) -> "Sequence[DelegationView]":
+        """The delegation records of this execution, as stored."""
         ...
 
     async def refuse(
-        self, key: str, error: RunAgenticError, *, step: str | None = None
+        self,
+        key: str,
+        error: RunAgenticError,
+        *,
+        step: str | None = None,
+        compensates: int | None = None,
     ) -> NoReturn:
-        """Record a delegation that cannot be dispatched and raise ``error``."""
+        """Record a delegation that cannot be dispatched and raise ``error``. ``compensates``
+        marks the record as the refused compensation of that forward delegation."""
         ...
 
     async def close(self) -> None:

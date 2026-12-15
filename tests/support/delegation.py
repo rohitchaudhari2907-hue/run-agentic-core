@@ -14,7 +14,7 @@ from run_agentic.application.python_handlers import HandlerRequest, HandlerResul
 from run_agentic.core.config import Settings
 from run_agentic.domain.agent_registry import AgentRef, AgentRole
 from run_agentic.domain.delegation import DelegationRecord
-from run_agentic.domain.errors import RunAgenticError
+from run_agentic.domain.errors import PersistenceUnavailableError, RunAgenticError
 from run_agentic.domain.executions import ExecutionQuery, ExecutionRecord
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.main import create_app
@@ -61,6 +61,7 @@ class Handlers:
             "detach": self.detach,
             "gated": self.gated,
             "boom": self.boom,
+            "storage_down": self.storage_down,
         }
 
     async def gated(self, request: HandlerRequest) -> HandlerResult:
@@ -75,6 +76,11 @@ class Handlers:
         finally:
             self.active -= 1
         return HandlerResult({"version": request.version, "echo": request.input})
+
+    async def storage_down(self, request: HandlerRequest) -> HandlerResult:
+        """A handler that ran, and then reported a transient storage error of its own."""
+        self.calls.append((request.agent_key, request.version))
+        raise PersistenceUnavailableError
 
     async def boom(self, request: HandlerRequest) -> HandlerResult:
         self.calls.append((request.agent_key, request.version))
@@ -254,3 +260,58 @@ def calls(*targets: str, **arguments: Any) -> dict[str, Any]:
 
 def leaf(key: str = "lookup", handler: str = "echo") -> dict[str, Any]:
     return body(key, "specialist", "python", handler=handler)
+
+
+class FlakyDelegations:
+    """A delegation store whose next writes fail with the transient storage error.
+
+    Deterministic injection of the failures a retry may follow: ``fail_create`` makes the next
+    ``create_child`` calls fail before anything is written, ``fail_mark`` the next handler-start
+    marks, and ``fail_refusal`` the next refusal writes (so an attempt cannot be recorded).
+    Everything else passes through to the real store, in memory or PostgreSQL.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.fail_create = 0
+        self.fail_mark = 0
+        self.fail_refusal = 0
+        self.calls: dict[str, int] = {"create_child": 0, "mark": 0, "refusal": 0}
+
+    @staticmethod
+    def _unavailable() -> None:
+        from run_agentic.domain.errors import PersistenceUnavailableError
+
+        raise PersistenceUnavailableError
+
+    async def create_child(self, child: Any, delegation: Any) -> bool:
+        self.calls["create_child"] += 1
+        if self.fail_create > 0:
+            self.fail_create -= 1
+            self._unavailable()
+        return bool(await self._inner.create_child(child, delegation))
+
+    async def mark_delegation_started(self, child_execution_id: UUID, started_at: Any) -> bool:
+        self.calls["mark"] += 1
+        if self.fail_mark > 0:
+            self.fail_mark -= 1
+            self._unavailable()
+        return bool(await self._inner.mark_delegation_started(child_execution_id, started_at))
+
+    async def record_refusal(self, delegation: Any) -> bool:
+        self.calls["refusal"] += 1
+        if self.fail_refusal > 0:
+            self.fail_refusal -= 1
+            self._unavailable()
+        return bool(await self._inner.record_refusal(delegation))
+
+    async def list_delegations(self, parent_execution_id: UUID) -> Any:
+        return await self._inner.list_delegations(parent_execution_id)
+
+
+def make_flaky(container: Container) -> FlakyDelegations:
+    """Put a :class:`FlakyDelegations` between the execution use case and its store."""
+    executor = container.executor
+    flaky = FlakyDelegations(executor._delegations)
+    executor._delegations = flaky
+    return flaky

@@ -3,8 +3,15 @@
 :class:`AgentDelegator` is created for one supervisor execution and is the only way it starts a
 child. It decides whether a delegation may be dispatched and records every refusal on the parent;
 the child itself runs through the ordinary execution use case, which creates the child record and
-the parent link in one step. There are no retries here and none of model calls: the LLM gateway
-keeps sole ownership of those.
+the parent link in one step.
+
+Retries (specification 006, section 7) are opt-in per step and exist only for a delegation whose
+handler provably never started: the execution use case has not reached the handler-start mark, the
+failure is a transient storage failure, and the attempt is **durably recorded** as not dispatched
+before another one is made. If that record cannot be confirmed, nothing is retried. A retry is a
+delegation record of its own (``attempt``, ``retry_of``). Model attempts are never retried here:
+the LLM gateway keeps sole ownership of those. A compensation is an ordinary delegation of its own
+with ``mode=compensation``; it is never retried.
 
 Keys and versions are logged; inputs and outputs never are.
 """
@@ -12,7 +19,7 @@ Keys and versions are logged; inputs and outputs never are.
 import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import count
 from typing import Final, NoReturn, Protocol
@@ -26,7 +33,11 @@ from run_agentic.domain.agent_registry import (
     ResolvedAgentVersion,
 )
 from run_agentic.domain.agents import ExecutionContext, ParentLink, RunTree
-from run_agentic.domain.delegation import DelegationRecord
+from run_agentic.domain.delegation import (
+    DelegationMode,
+    DelegationOutcome,
+    DelegationRecord,
+)
 from run_agentic.domain.errors import (
     AgentTimeoutError,
     DelegateDisabledError,
@@ -35,6 +46,7 @@ from run_agentic.domain.errors import (
     DelegateNotPermittedError,
     DelegationLimitExceededError,
     ErrorIssue,
+    PersistenceUnavailableError,
     RunAgenticError,
 )
 from run_agentic.domain.executions import normalise_error_code
@@ -61,6 +73,10 @@ class DelegationPolicy:
     """Time a parent keeps back from its deadline to finish after a child."""
     min_slice_seconds: float = 0.1
     """No child starts with less than this."""
+    max_attempts: int = 3
+    """The most attempts any step may make, whatever it asks for."""
+    retry_delay_seconds: float = 0.05
+    """The pause before a retry, never longer than the time left."""
 
 
 @dataclass(slots=True)
@@ -76,11 +92,20 @@ class ChildStart:
     """``time.monotonic()`` timestamp the child must not outlive."""
     created: bool = False
     """Set once the child record and the parent link are stored."""
+    invoked: bool = False
+    """Set once the handler-start mark is stored: from then on the handler may run."""
 
     @property
     def link(self) -> ParentLink:
         record = self.delegation
         return ParentLink(record.parent_execution_id, record.sequence, record.depth)
+
+
+@dataclass(slots=True)
+class _Trace:
+    """What one attempt proved about itself (so only an attempt that proves it is retried)."""
+
+    retryable: bool = field(default=False)
 
 
 class DelegateRunner(Protocol):
@@ -135,25 +160,88 @@ class AgentDelegator:
             await asyncio.wait(running)
 
     async def refuse(
-        self, key: str, error: RunAgenticError, *, step: str | None = None
+        self,
+        key: str,
+        error: RunAgenticError,
+        *,
+        step: str | None = None,
+        compensates: int | None = None,
     ) -> NoReturn:
-        record = self._draft(key, step)
+        mode = DelegationMode.FORWARD if compensates is None else DelegationMode.COMPENSATION
+        record = self._draft(key, step, mode=mode, compensates=compensates)
         await self._record_refusal(replace(record, version=self._pins.get(record.agent_key)), error)
         raise error
 
     async def invoke(
-        self, key: str, arguments: Mapping[str, object], *, step: str | None = None
+        self,
+        key: str,
+        arguments: Mapping[str, object],
+        *,
+        step: str | None = None,
+        max_attempts: int = 1,
     ) -> JsonObject:
-        record = self._draft(key, step)
-        self._active += 1  # taken before the first await, so concurrent calls are counted
+        allowed = max(1, min(max_attempts, self._policy.max_attempts))
+        previous: DelegationRecord | None = None
+        number = 1
+        while True:
+            record = self._draft(
+                key,
+                step,
+                attempt=number,
+                retry_of=None if previous is None else previous.sequence,
+            )
+            trace = _Trace()
+            self._active += 1  # taken before the first await, so concurrent calls are counted
+            try:
+                return await self._invoke(record, key, arguments, trace)
+            except RunAgenticError:
+                if number >= allowed or not trace.retryable:
+                    raise
+            finally:
+                self._active -= 1
+            logger.warning(
+                "retrying a delegation that never started",
+                extra={
+                    "execution_id": self._context.execution_id,
+                    "correlation_id": self._context.correlation_id,
+                    "delegate": record.agent_key,
+                    "attempt": number + 1,
+                },
+            )
+            previous = record
+            number += 1
+            await asyncio.sleep(
+                max(0.0, min(self._policy.retry_delay_seconds, self._context.remaining_seconds()))
+            )
+
+    async def compensate(
+        self, key: str, arguments: Mapping[str, object], *, step: str, compensates: int
+    ) -> JsonObject:
+        """Run the compensation of a successful step: once, never retried."""
+        record = self._draft(key, step, mode=DelegationMode.COMPENSATION, compensates=compensates)
+        self._active += 1
         try:
-            return await self._invoke(record, key, arguments)
+            return await self._invoke(record, key, arguments, _Trace())
         finally:
             self._active -= 1
 
+    async def delegations(self) -> tuple[DelegationRecord, ...]:
+        """The records of this execution, as stored."""
+        async with asyncio.timeout(self._write_timeout):
+            return await self._delegations.list_delegations(UUID(self._context.execution_id))
+
     # --- internals ---------------------------------------------------------------------------
 
-    def _draft(self, key: str, step: str | None) -> DelegationRecord:
+    def _draft(
+        self,
+        key: str,
+        step: str | None,
+        *,
+        attempt: int = 1,
+        retry_of: int | None = None,
+        mode: DelegationMode = DelegationMode.FORWARD,
+        compensates: int | None = None,
+    ) -> DelegationRecord:
         if self._closed:
             raise DelegateNotPermittedError(_ENDED)
         sequence = next(self._sequence)
@@ -167,10 +255,14 @@ class AgentDelegator:
             agent_key=key if recordable else _UNRECORDABLE_KEY,
             step=step,
             created_at=self._clock(),
+            attempt=attempt,
+            retry_of=retry_of,
+            mode=mode,
+            compensates=compensates,
         )
 
     async def _invoke(
-        self, record: DelegationRecord, key: str, arguments: Mapping[str, object]
+        self, record: DelegationRecord, key: str, arguments: Mapping[str, object], trace: _Trace
     ) -> JsonObject:
         holds_slot = False
         try:
@@ -183,7 +275,9 @@ class AgentDelegator:
             if holds_slot:
                 self._tree.work_ended()
             pinned = self._pins.get(record.agent_key)
-            await self._record_refusal(replace(record, version=pinned), error)
+            recorded = await self._record_refusal(replace(record, version=pinned), error)
+            # Nothing was dispatched: the attempt stopped before any child existed.
+            trace.retryable = recorded and isinstance(error, PersistenceUnavailableError)
             raise
         except BaseException:  # cancelled while waiting for a slot
             if holds_slot:
@@ -211,7 +305,12 @@ class AgentDelegator:
         except RunAgenticError as error:
             if not start.created:  # the child never existed: the parent says why
                 self._tree.delegations -= 1
-                await self._record_refusal(record, error)
+                recorded = await self._record_refusal(record, error)
+                trace.retryable = recorded and isinstance(error, PersistenceUnavailableError)
+            elif isinstance(error, PersistenceUnavailableError) and not start.invoked:
+                # The child exists but its handler-start mark was never stored. Retry only if
+                # that is what the store now says.
+                trace.retryable = await self._confirm_not_dispatched(record)
             raise
 
     async def _authorise(
@@ -289,7 +388,22 @@ class AgentDelegator:
             deadline=deadline,
         )
 
-    async def _record_refusal(self, record: DelegationRecord, error: RunAgenticError) -> None:
+    async def _confirm_not_dispatched(self, record: DelegationRecord) -> bool:
+        """Positive evidence from the store: this attempt is resolved and never started."""
+        try:
+            async with asyncio.timeout(self._write_timeout):
+                stored = await self._delegations.list_delegations(record.parent_execution_id)
+        except Exception:  # an unreadable record proves nothing
+            return False
+        mine = next((d for d in stored if d.sequence == record.sequence), None)
+        return (
+            mine is not None
+            and mine.outcome is DelegationOutcome.NOT_DISPATCHED
+            and not mine.dispatched
+        )
+
+    async def _record_refusal(self, record: DelegationRecord, error: RunAgenticError) -> bool:
+        """Store the refusal; ``True`` only if it is durably recorded."""
         code = normalise_error_code(error.code)
         fields = {
             "execution_id": self._context.execution_id,
@@ -301,9 +415,10 @@ class AgentDelegator:
         refused = replace(record, child_execution_id=None).refused(code, self._clock())
         try:
             async with asyncio.timeout(self._write_timeout):
-                await self._delegations.record_refusal(refused)
+                return bool(await self._delegations.record_refusal(refused))
         except Exception as exc:  # the caller still gets the refusal itself
             logger.warning(
                 "delegation refusal could not be recorded",
                 extra={**fields, "error_type": type(exc).__name__},
             )
+            return False

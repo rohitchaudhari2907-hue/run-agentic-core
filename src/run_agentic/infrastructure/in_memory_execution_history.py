@@ -40,6 +40,7 @@ from run_agentic.domain.delegation import (
     DelegationRecord,
     DelegationState,
     delegation_outcome,
+    links_consistent,
 )
 from run_agentic.domain.errors import (
     ExecutionHistoryCapacityError,
@@ -162,6 +163,13 @@ class InMemoryExecutionHistory:
         siblings = self._delegations.setdefault(delegation.parent_execution_id, {})
         if delegation.sequence in siblings:
             raise ExecutionIdConflictError
+        if not links_consistent(
+            delegation,
+            siblings.get(delegation.retry_of) if delegation.retry_of is not None else None,
+            siblings.get(delegation.compensates) if delegation.compensates is not None else None,
+        ):
+            msg = "A retry or compensation must name an earlier delegation of this parent."
+            raise ValueError(msg)
         return siblings
 
     async def create_child(self, child: ExecutionRecord, delegation: DelegationRecord) -> bool:

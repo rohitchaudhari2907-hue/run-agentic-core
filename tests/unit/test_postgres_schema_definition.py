@@ -75,6 +75,7 @@ def test_expected_revision_is_the_migration_head_of_a_linear_history() -> None:
         "0002": "0001",
         "0003": "0002",
         "0004": "0003",
+        "0005": "0004",
     }  # one linear chain
     heads = set(revisions) - {down for down in revisions.values() if down}
     assert heads == {EXPECTED_SCHEMA_REVISION}

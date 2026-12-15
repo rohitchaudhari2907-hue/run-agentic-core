@@ -471,6 +471,7 @@ class ExecuteRegisteredAgentUseCase:
             raise PersistenceUnavailableError from None
         if not marked:
             raise PersistenceUnavailableError
+        child.invoked = True  # from here the handler may run: nothing is retried any more
 
     def _announcer(self, record: ExecutionRecord | None) -> AttemptAnnouncer | None:
         """The durable "about to dispatch" write, run inside the gateway right before each

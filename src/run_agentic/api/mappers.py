@@ -210,6 +210,10 @@ def to_delegations(records: tuple[DelegationRecord, ...]) -> list[DelegationResp
             error_code=r.error_code,
             created_at=r.created_at,
             completed_at=r.completed_at,
+            mode=r.mode,
+            attempt=r.attempt,
+            retry_of=r.retry_of,
+            compensates=r.compensates,
         )
         for r in records
     ]

@@ -19,6 +19,12 @@ from run_agentic.domain.llm import AttemptOutcome, AttemptRecord
 from run_agentic.domain.tools import InvocationOutcome, ToolInvocationRecord
 
 ERROR_NOT_STARTED: Final = "DELEGATION_NOT_STARTED"
+MAX_DELEGATION_ATTEMPTS: Final = 3
+
+
+class DelegationMode(StrEnum):
+    FORWARD = "forward"
+    COMPENSATION = "compensation"
 
 
 class DelegationState(StrEnum):
@@ -55,6 +61,28 @@ class DelegationRecord:
     outcome: DelegationOutcome | None = None
     error_code: str | None = None
     completed_at: datetime | None = None
+    attempt: int = 1
+    """1 for the original delegation; a retry of it is 2, then 3."""
+    retry_of: int | None = None
+    """The sequence of the attempt this one follows (same parent), for a retry only."""
+    mode: DelegationMode = DelegationMode.FORWARD
+    compensates: int | None = None
+    """The sequence of the forward delegation this one undoes, for a compensation only."""
+
+    def __post_init__(self) -> None:
+        retry = self.retry_of is not None
+        compensation = self.mode is DelegationMode.COMPENSATION
+        valid = (
+            1 <= self.attempt <= MAX_DELEGATION_ATTEMPTS
+            and retry == (self.attempt > 1)
+            and (self.retry_of is None or self.retry_of < self.sequence)
+            and compensation == (self.compensates is not None)
+            and (self.compensates is None or self.compensates < self.sequence)
+            and not (compensation and retry)
+        )
+        if not valid:
+            msg = "The retry and compensation links of a delegation are inconsistent."
+            raise ValueError(msg)
 
     @property
     def dispatched(self) -> bool:
@@ -84,6 +112,25 @@ class DelegationRecord:
             error_code=error_code,
             completed_at=now,
         )
+
+
+def links_consistent(
+    delegation: DelegationRecord,
+    retried: DelegationRecord | None,
+    undone: DelegationRecord | None,
+) -> bool:
+    """A retry follows the previous attempt of the same step and agent; a compensation undoes a
+    forward delegation. ``retried`` and ``undone`` are the stored records the links name."""
+    if delegation.retry_of is not None and not (
+        retried is not None
+        and retried.mode is DelegationMode.FORWARD
+        and (retried.step, retried.agent_key) == (delegation.step, delegation.agent_key)
+        and retried.attempt == delegation.attempt - 1
+    ):
+        return False
+    return delegation.compensates is None or (
+        undone is not None and undone.mode is DelegationMode.FORWARD
+    )
 
 
 def delegation_outcome(

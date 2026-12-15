@@ -75,6 +75,7 @@ from run_agentic.domain.delegation import (
     DelegationRecord,
     DelegationState,
     delegation_outcome,
+    links_consistent,
 )
 from run_agentic.domain.errors import (
     ExecutionIdConflictError,
@@ -647,6 +648,7 @@ class PostgresExecutionHistoryRepository:
             # is never created under a parent that has already ended.
             if not await self._lock_running(session, delegation.parent_execution_id):
                 return False
+            await self._check_links(session, delegation)
             # One transaction: the child's only start write and its parent link, or neither.
             await execute_write(
                 session, insert(EXECUTIONS).values(**_start_values(child)), _CONSTRAINT_ERRORS
@@ -686,12 +688,43 @@ class PostgresExecutionHistoryRepository:
         async with self._db.write_tx() as session:
             if not await self._lock_running(session, delegation.parent_execution_id):
                 return False
+            await self._check_links(session, delegation)
             await execute_write(
                 session,
                 insert(DELEGATIONS).values(**delegation_values(delegation, None)),
                 DELEGATION_ERRORS,
             )
         return True
+
+    @staticmethod
+    async def _check_links(session: Any, delegation: DelegationRecord) -> None:
+        """A retry or compensation names an earlier delegation of the same parent (the foreign
+        keys are the backstop; this gives the caller a precise refusal)."""
+        stored: dict[int, DelegationRecord] = {}
+        for sequence in (delegation.retry_of, delegation.compensates):
+            if sequence is None:
+                continue
+            row = (
+                (
+                    await session.execute(
+                        select(DELEGATIONS).where(
+                            DELEGATIONS.c.parent_execution_id == delegation.parent_execution_id,
+                            DELEGATIONS.c.sequence == sequence,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is not None:
+                stored[sequence] = delegation_from(row)
+        if not links_consistent(
+            delegation,
+            stored.get(delegation.retry_of) if delegation.retry_of is not None else None,
+            stored.get(delegation.compensates) if delegation.compensates is not None else None,
+        ):
+            msg = "A retry or compensation must name an earlier delegation of this parent."
+            raise ValueError(msg)
 
     async def list_delegations(self, parent_execution_id: UUID) -> tuple[DelegationRecord, ...]:
         statement = (

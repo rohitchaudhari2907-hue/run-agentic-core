@@ -100,7 +100,7 @@ def test_a_sequential_workflow_is_parsed() -> None:
         (workflow() | {"state": {}}, (), "extra_forbidden"),
         (workflow(step() | {"when": {}}), ("steps", 0, "when"), "condition"),
         (workflow({"parallel": []}), ("steps", 0, "parallel"), "limit"),
-        (workflow(step() | {"compensate": {}}), ("steps", 0), "extra_forbidden"),
+        (workflow(step() | {"retries": 3}), ("steps", 0), "extra_forbidden"),
         (workflow({"id": "a", "handoff": "writer", "input": {}}), ("output",), "handoff"),
         (workflow("x"), ("steps", 0), "type_error"),  # type: ignore[arg-type]
         (workflow(step("A")), ("steps", 0, "id"), "pattern"),
@@ -357,3 +357,103 @@ def test_references_inside_groups_conditions_and_handoff() -> None:
         (("steps", 2, "handoff"), "not_pinned"),
         (("steps", 2, "input", "z"), "unknown_step"),
     ]
+
+
+# --- retries and compensation (Phase 5) -----------------------------------------------------------
+
+
+def undo_step(**extra: Any) -> dict[str, Any]:
+    return step() | {"compensate": {"delegate": "undo", "input": {"n": "/steps/a/output"}}} | extra
+
+
+def test_attempts_and_compensation_are_parsed() -> None:
+    parsed = parse_workflow(
+        {
+            "steps": [step("a") | {"max_attempts": 3}, undo_step(id="b")],
+            "output": {"x": "/input"},
+            "on_error": "compensate",
+        }
+    )
+    first, second = parsed.steps
+    assert (first.max_attempts, first.compensate) == (3, None)
+    assert (second.max_attempts, second.compensate.delegate) == (1, "undo")  # type: ignore[union-attr]
+    assert parsed.on_error.value == "compensate"
+    assert parse_workflow(workflow()).on_error.value == "fail"  # the default
+
+
+@pytest.mark.parametrize("attempts", [0, 4, "2", True, 1.5, None])
+def test_the_attempts_of_a_step_are_one_to_three(attempts: Any) -> None:
+    assert refused(workflow(step() | {"max_attempts": attempts})) == (
+        ("steps", 0, "max_attempts"),
+        "limit",
+    )
+
+
+@pytest.mark.parametrize(
+    ("document", "loc", "kind"),
+    [
+        (
+            {"steps": [undo_step()], "output": {"x": "/input"}},
+            ("on_error",),
+            "compensation",
+        ),  # declared, but the policy is the default
+        (
+            {"steps": [step()], "output": {"x": "/input"}, "on_error": "compensate"},
+            ("on_error",),
+            "compensation",
+        ),  # a policy with nothing to run
+        (
+            {"steps": [step()], "output": {"x": "/input"}, "on_error": "retry"},
+            ("on_error",),
+            "enum",
+        ),
+        (
+            {
+                "steps": [step() | {"compensate": {"delegate": "undo"}}],
+                "output": {"x": "/input"},
+                "on_error": "compensate",
+            },
+            ("steps", 0, "compensate", "input"),
+            "missing",
+        ),
+        (
+            {
+                "steps": [step() | {"compensate": {"delegate": "No", "input": {}}}],
+                "output": {"x": "/input"},
+                "on_error": "compensate",
+            },
+            ("steps", 0, "compensate", "delegate"),
+            "pattern",
+        ),
+        (
+            {
+                "steps": [{"id": "a", "handoff": "writer", "input": {}, "compensate": {}}],
+                "on_error": "compensate",
+            },
+            ("steps", 0, "compensate"),
+            "handoff",
+        ),
+    ],
+)
+def test_a_malformed_compensation_declaration_is_refused(
+    document: Any, loc: tuple[str | int, ...], kind: str
+) -> None:
+    assert refused(document) == (loc, kind)
+
+
+def test_a_compensation_reads_its_own_step_and_earlier_ones_only() -> None:
+    def issues(first: dict[str, Any], second: dict[str, Any]) -> list[tuple[Any, str]]:
+        parsed = parse_workflow(
+            {"steps": [first, second], "output": {"x": "/input"}, "on_error": "compensate"}
+        )
+        return [
+            (i.loc, i.type)
+            for i in workflow_reference_issues(parsed, frozenset({"lookup", "undo"}))
+        ]
+
+    own = undo_step(id="a")
+    assert issues(own, step("b")) == []  # its own output, and the input, are readable
+    later = step("a") | {"compensate": {"delegate": "undo", "input": {"n": "/steps/b/output"}}}
+    assert issues(later, step("b")) == [(("steps", 0, "compensate", "input", "n"), "unknown_step")]
+    stranger = step("a") | {"compensate": {"delegate": "other", "input": {}}}
+    assert issues(stranger, step("b")) == [(("steps", 0, "compensate", "delegate"), "not_pinned")]

@@ -350,6 +350,7 @@ def delegation_policy_from_settings(settings: Settings) -> DelegationPolicy:
         max_depth=settings.orchestration_max_depth,
         max_delegations=settings.orchestration_max_delegations,
         max_parallel=settings.orchestration_max_parallel_branches,
+        max_attempts=settings.orchestration_max_step_attempts,
         max_run_cost_micros=usd_to_micros(cap) if cap is not None else None,
         disabled_agents=settings.disabled_agent_keys,
     )
