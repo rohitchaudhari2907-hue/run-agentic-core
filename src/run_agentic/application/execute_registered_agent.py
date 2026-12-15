@@ -13,6 +13,11 @@ write never changes the result the caller receives: the record stays RUNNING and
 reconciliation later marks it INTERRUPTED (outcome unknown). The terminal write is shielded from
 caller cancellation and bounded by its own timeout. Raw inputs and outputs are never recorded.
 
+Supervisors (M6): a supervisor execution gets an :class:`AgentDelegator`. Each child runs through
+this same use case; the only difference is its start write, which stores the child record and the
+parent link together. A child's deadline never exceeds what its parent has left. Without a
+delegation store (PostgreSQL, for now) supervisors are refused before anything is recorded.
+
 Limitations (ADR-0009): ``asyncio`` timeouts cancel at ``await`` points only. Schema validation is
 synchronous CPU work and trusted Python handlers run in-process, so neither can be forcibly
 interrupted. Validation of large workloads is offloaded to a bounded worker pool
@@ -24,26 +29,37 @@ validation work budget bound this exposure; they do not eliminate it.
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 from run_agentic.application.agent_factory import AgentFactory
+from run_agentic.application.delegator import AgentDelegator, ChildStart, DelegationPolicy
 from run_agentic.application.execute_agent import AgentExecutionReport, ExecuteAgentUseCase
 from run_agentic.application.limits import PayloadLimits
 from run_agentic.application.ports import (
     AgentRepository,
     CompiledSchema,
+    DelegationRepository,
     ExecutionHistoryRepository,
     SchemaValidator,
 )
 from run_agentic.application.schema_cache import CompiledSchemaCache, SchemaKind
 from run_agentic.application.tool_invoker import ToolInvokerFactory
 from run_agentic.application.validation_executor import ValidationExecutor
-from run_agentic.domain.agent_registry import Agent, AgentRole, AgentVersion, utc_now
-from run_agentic.domain.agents import AgentInput, ExecutionContext, TokenUsage
+from run_agentic.domain.agent_registry import (
+    Agent,
+    AgentRole,
+    AgentVersion,
+    ResolvedAgentVersion,
+    utc_now,
+)
+from run_agentic.domain.agents import AgentInput, ExecutionContext, RunTree, TokenUsage
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.errors import (
+    AgentDisabledError,
     AgentExecutionError,
     AgentInputInvalidError,
     AgentOutputInvalidError,
@@ -79,6 +95,7 @@ from run_agentic.domain.llm import (
     AttemptOutcome,
     ModelRef,
     ModelRunSummary,
+    RunBudget,
 )
 from run_agentic.domain.tools import ToolInvocationRecord
 
@@ -100,6 +117,8 @@ class RegisteredExecutionReport:
     """M4: route, attempts, usage and estimated cost of model calls (``None`` without any)."""
     tool_calls: tuple[ToolInvocationRecord, ...] = ()
     """M5: calls and refusals of this execution (metadata only)."""
+    delegations: tuple[DelegationRecord, ...] = ()
+    """M6: what this supervisor execution delegated or was refused."""
 
 
 class ExecuteRegisteredAgentUseCase:
@@ -117,7 +136,11 @@ class ExecuteRegisteredAgentUseCase:
         history_write_timeout_seconds: float = 2.0,
         clock: Callable[[], datetime] = utc_now,
         tool_invokers: ToolInvokerFactory | None = None,
+        delegations: DelegationRepository | None = None,
+        delegation_policy: DelegationPolicy | None = None,
     ) -> None:
+        self._delegations = delegations
+        self._delegation_policy = delegation_policy or DelegationPolicy()
         self._tool_invokers = tool_invokers
         self._history = history
         self._history_write_timeout = history_write_timeout_seconds
@@ -141,41 +164,119 @@ class ExecuteRegisteredAgentUseCase:
     ) -> RegisteredExecutionReport:
         started = time.monotonic()
         resolved = await self._repository.resolve_executable(agent_id, requested_version)
-        agent, version = resolved.agent, resolved.version
+        agent = resolved.agent
+        policy = self._delegation_policy
+        if agent.key in policy.disabled_agents:
+            raise AgentDisabledError  # like an archived agent: no execution record
+        tree = None
         if agent.role is AgentRole.SUPERVISOR:
-            # M6 Phase 1: refused before any record, runtime or side effect.
-            raise OrchestrationUnavailableError
+            if self._delegations is None or self._history is None:
+                # Refused before any record, runtime or side effect.
+                raise OrchestrationUnavailableError
+            limit = policy.max_run_cost_micros
+            tree = RunTree(
+                max_depth=policy.max_depth,
+                max_delegations=policy.max_delegations,
+                max_parallel=policy.max_parallel,
+                budget=None if limit is None else RunBudget(limit),
+            )
+        return await self._execute(
+            resolved, raw_input, correlation_id=correlation_id, started=started, tree=tree
+        )
 
+    # --- delegation (M6) -----------------------------------------------------------------------
+
+    async def check_delegate_input(
+        self, resolved: ResolvedAgentVersion, raw_input: Mapping[str, object]
+    ) -> tuple[JsonObject, tuple[ErrorIssue, ...]]:
+        """The child's own input check, run before the child exists."""
+        try:
+            data = self._freeze(raw_input, PayloadTooLargeError, AgentInputInvalidError)
+        except AgentInputInvalidError:
+            return {}, (ErrorIssue((), "The input is not a JSON object.", "type_error"),)
+        schema = self._compiled(resolved.version, SchemaKind.INPUT)
+        return data, await self._validate(schema, data, PayloadTooLargeError)
+
+    async def run_delegate(
+        self, resolved: ResolvedAgentVersion, data: JsonObject, start: ChildStart
+    ) -> JsonObject:
+        report = await self._execute(
+            resolved,
+            data,
+            correlation_id=start.correlation_id,
+            started=time.monotonic(),
+            tree=start.tree,
+            child=start,
+        )
+        return report.output
+
+    async def _execute(
+        self,
+        resolved: ResolvedAgentVersion,
+        raw_input: Mapping[str, object],
+        *,
+        correlation_id: str,
+        started: float,
+        tree: RunTree | None,
+        child: ChildStart | None = None,
+    ) -> RegisteredExecutionReport:
+        agent, version = resolved.agent, resolved.version
         timeout = self._default_timeout
         if version.config.execution.timeout_seconds is not None:
             timeout = min(timeout, version.config.execution.timeout_seconds)
+        remaining = timeout - (time.monotonic() - started)
+        if child is not None:
+            remaining = min(remaining, child.deadline - time.monotonic())
         attempts = AttemptLog(clock=self._clock)
         context = ExecutionContext.create(
             correlation_id=correlation_id,
-            timeout_seconds=max(0.0, timeout - (time.monotonic() - started)),
+            timeout_seconds=max(0.0, remaining),
             metadata={"agent_key": agent.key, "agent_version": str(version.number)},
             attempts=attempts,
+            execution_id=child.execution_id if child else None,
+            parent=child.link if child else None,
+            call_stack=(*(child.call_stack if child else ()), agent.key),
+            tree=tree,
         )
+        if tree is not None and tree.budget is not None:
+            attempts.set_budget(tree.budget.for_execution(context.execution_id))
         log_fields = {
             "execution_id": context.execution_id,
             "correlation_id": correlation_id,
             "agent_id": str(agent.agent_id),
             "agent_version": version.number,
         }
-        record = await self._record_start(agent, version, context, started)
+        record = await self._record_start(agent, version, context, started, child)
         attempts.set_announcer(self._announcer(record))
         invoker = None
         if self._tool_invokers is not None:
             invoker = self._tool_invokers.create(context, version.config.tools)
             context = replace(context, tools=invoker)
+        delegator = None
+        if agent.role is AgentRole.SUPERVISOR:
+            assert self._delegations is not None and tree is not None  # noqa: S101, PT018
+            delegator = AgentDelegator(
+                runner=self,
+                repository=self._repository,
+                delegations=self._delegations,
+                policy=self._delegation_policy,
+                context=context,
+                pins=version.config.delegates,
+                clock=self._clock,
+                write_timeout_seconds=self._history_write_timeout,
+            )
+            context = replace(context, agents=delegator)
+        on_start = None if child is None else partial(self._mark_started, child)
         deadline = asyncio.timeout(context.remaining_seconds())
         try:
             async with deadline:
                 try:
-                    report, output = await self._run(agent, version, raw_input, context)
+                    report, output = await self._run(agent, version, raw_input, context, on_start)
                 finally:  # before the outcome is recorded: a retained interface is dead
                     if invoker is not None:
                         invoker.close()
+                    if delegator is not None:
+                        await delegator.close()
         except TimeoutError as exc:
             if deadline.expired():
                 attempts.close_open(AttemptOutcome.TIMED_OUT, ERROR_TIMED_OUT)
@@ -265,16 +366,26 @@ class ExecuteRegisteredAgentUseCase:
             extra={**log_fields, "duration_ms": round(duration_ms, 3)},
         )
         tool_calls = invoker.records if invoker is not None else ()
+        delegated: tuple[DelegationRecord, ...] = ()
+        if delegator is not None and self._delegations is not None:
+            delegated = await self._delegations.list_delegations(UUID(context.execution_id))
         return RegisteredExecutionReport(
-            agent, version, report, output, duration_ms, model_run, tool_calls
+            agent, version, report, output, duration_ms, model_run, tool_calls, delegated
         )
 
     # --- execution history ---------------------------------------------------------------------
 
     async def _record_start(
-        self, agent: Agent, version: AgentVersion, context: ExecutionContext, started: float
+        self,
+        agent: Agent,
+        version: AgentVersion,
+        context: ExecutionContext,
+        started: float,
+        child: ChildStart | None = None,
     ) -> ExecutionRecord | None:
-        """Write the RUNNING record before the runtime starts. Fails closed."""
+        """Write the RUNNING record before the runtime starts. Fails closed.
+
+        A child has exactly one start write: the record and its parent link together."""
         if self._history is None:
             return None
         now = self._clock()
@@ -289,10 +400,17 @@ class ExecuteRegisteredAgentUseCase:
             status=ExecutionRecordStatus.RUNNING,
             started_at=now,
             deadline_at=now + timedelta(seconds=context.remaining_seconds()),
+            parent=context.parent,
         )
         try:
             async with asyncio.timeout(self._history_write_timeout):
-                await self._history.record_started(record)
+                if child is None:
+                    await self._history.record_started(record)
+                else:
+                    assert self._delegations is not None  # noqa: S101 - a delegator needs one
+                    if not await self._delegations.create_child(record, child.delegation):
+                        raise PersistenceUnavailableError
+                    child.created = True
         except asyncio.CancelledError:
             # The write may or may not have landed; the compare-and-swap is a no-op if it did not.
             await self._finish(
@@ -312,6 +430,28 @@ class ExecuteRegisteredAgentUseCase:
             )
             raise PersistenceUnavailableError from None
         return record
+
+    async def _mark_started(self, child: ChildStart) -> None:
+        """Commit "the handler may run" before it does. Fails closed."""
+        assert self._delegations is not None  # noqa: S101 - a delegator needs one
+        try:
+            async with asyncio.timeout(self._history_write_timeout):
+                marked = await self._delegations.mark_delegation_started(
+                    child.execution_id, self._clock()
+                )
+        except RunAgenticError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "delegation start could not be recorded; the delegate was not invoked",
+                extra={
+                    "execution_id": str(child.execution_id),
+                    "error_type": type(exc).__name__,
+                },
+            )
+            raise PersistenceUnavailableError from None
+        if not marked:
+            raise PersistenceUnavailableError
 
     def _announcer(self, record: ExecutionRecord | None) -> AttemptAnnouncer | None:
         """The durable "about to dispatch" write, run inside the gateway right before each
@@ -421,6 +561,7 @@ class ExecuteRegisteredAgentUseCase:
         version: AgentVersion,
         raw_input: Mapping[str, object],
         context: ExecutionContext,
+        on_start: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[AgentExecutionReport, JsonObject]:
         data = self._freeze(raw_input, PayloadTooLargeError, AgentInputInvalidError)
         input_schema = self._compiled(version, SchemaKind.INPUT)
@@ -435,6 +576,8 @@ class ExecuteRegisteredAgentUseCase:
         ):
             raise ToolRegistryUnavailableError
         runtime = self._factory.create_runtime(agent, version)
+        if on_start is not None:
+            await on_start()
         report = await ExecuteAgentUseCase(runtime).execute(
             version.definition(), AgentInput(data=data), context
         )

@@ -12,7 +12,7 @@ M2 reserved the `supervisor` and `specialist` roles. ADR-0018 established exact 
 - **No Agents SDK in orchestration.** Its handoffs run inside the SDK, outside RUN's pins, records, schemas and deadline, and the RUN gateway already serves all providers. The existing SDK fidelity tests and the dependency setup stay as they are. This replaces the sentence in ADR-0016 that kept the SDK for M5 and M6.
 - **Availability is checked before each delegation.** Publication validates only the direct pins (and self-reference and depth over the graph); the target of every delegation is validated again when it is about to run. Unlike prompt and tool pins, an **archived** agent or version is refused, following ADR-0007.
 - **Operator disablement** (`RUN_AGENTIC_DISABLED_AGENTS`) covers every execution of the key: direct, delegated, handed off and resumed. It does not block publication.
-- **Limits:** depth 3, 16 delegations per run, 4 parallel branches, a key once on the call stack.
+- **Limits:** depth 3, 16 delegations per run, 4 parallel branches, a key once on the call stack. As built in Phase 2 they are operator settings only, and the concurrency limit applies per supervisor execution.
 - **Handoff** is a terminal delegation whose output becomes the supervisor's output.
 - **Python supervisors** may delegate with the same records and limits but are not resumable.
 

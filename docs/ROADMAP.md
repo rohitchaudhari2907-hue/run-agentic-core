@@ -1,6 +1,6 @@
 # RUN Agentic Solution — Master Roadmap
 
-Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M6 Phase 1. **v0.5.0 is released** (tag `v0.5.0` at `034bc04`, merged to `main`); M4 **live-provider acceptance is pending** and the development database `run_agentic_db` has not been migrated (operator follow-ups, see M3 and M4).
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M6 Phase 2. **v0.5.0 is released** (tag `v0.5.0` at `034bc04`, merged to `main`); M4 **live-provider acceptance is pending** and the development database `run_agentic_db` has not been migrated (operator follow-ups, see M3 and M4).
 
 Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
 
@@ -13,7 +13,7 @@ Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · *
 | M3 | Persistence and Execution History | core | M1 | ✅ (test-database scope) |
 | M4 | LLM Gateway and Providers | core | M2 (M3 for usage storage) | 🟨 (v0.4.0 released; live acceptance pending) |
 | M5 | Prompt and Tool Management | core | M2, M3 | ✅ (test-database and loopback scope; released as v0.5.0) |
-| M6 | Orchestration | core | M2, M3, M4, M5 | 🟨 (Phase 1 of 7) |
+| M6 | Orchestration | core | M2, M3, M4, M5 | 🟨 (Phase 2 of 7) |
 | M7 | Knowledge and Memory | core | M3, M4 | ⬜ |
 | M8 | Security and Governance | core | M3 (auth foundations start earlier, see below) | ⬜ |
 | M9 | Observability and Evaluation | core | M3, M4, M6 | ⬜ |
@@ -42,14 +42,14 @@ Sequencing notes: M8 authentication/tenant context should be introduced before a
 ## M2 — Agent Management (core) ✅
 **Acceptance:** see [docs/specifications/002-agent-management.md](specifications/002-agent-management.md). Data is **in memory and lost on restart**; PostgreSQL arrives in M3 behind the same `AgentRepository` port.
 
-Scope note: the `supervisor` and `specialist` roles were rejected in M2. Since M6 Phase 1 they can be registered and published; supervisors cannot yet be executed, so both capabilities stay open and are not part of M2 completion.
+Scope note: the `supervisor` and `specialist` roles were rejected in M2. Since M6 Phase 1 they can be registered and published, and since Phase 2 supervisors execute in memory mode only, so both capabilities stay open and are not part of M2 completion.
 
 - ✅ Agent Registry (register, get, list/search/paginate, drafts, versions, publish, archive)
 - ✅ Agent Factory and runtime registry (`mock` and `python` runtimes; extensible providers)
 - ✅ Agent configuration (configuration-driven agents; unimplemented settings rejected)
 - ✅ Custom Python agents (trusted, explicitly registered, frozen allowlist; no dynamic imports)
-- 🟨 Supervisor agents (registered and published with exact delegate pins since M6 Phase 1; not executable)
-- 🟨 Specialist sub-agents (registered, published and directly executable since M6 Phase 1; no delegation yet)
+- 🟨 Supervisor agents (registered and published with exact delegate pins; execute in memory mode since M6 Phase 2, not yet on PostgreSQL)
+- 🟨 Specialist sub-agents (directly executable; delegated to in memory mode since M6 Phase 2)
 - ✅ Agent versioning (immutable published versions, default-version selection, archive fallback)
 - ✅ Structured input and output schemas (restricted JSON Schema 2020-12, bounded validation)
 - ✅ Agent lifecycle management (DRAFT / PUBLISHED / ARCHIVED, optimistic concurrency)
@@ -107,12 +107,12 @@ Scope note: the `supervisor` and `specialist` roles were rejected in M2. Since M
 ## M6 — Orchestration (core)
 **Acceptance:** workflows combining sequential, parallel and conditional steps, handoffs and nested workflows run under shared context with timeouts and retries; interrupted runs resume from checkpoints; idempotency keys prevent duplicate side effects. LangGraph is evaluated at the start of this milestone (ADR) and adopted only if justified.
 
-**Specification:** [006-orchestration.md](specifications/006-orchestration.md) · ADR-0020 (LangGraph evaluated, not adopted), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, checkpoints and duplicate protection). **Branch:** `feature/m6-orchestration` from `v0.5.0`. **Progress:** Phase 0 (design, offline spike) accepted. Phase 1 (roles, delegate pins, `workflow` declaration and publication checks) is implemented and verified in memory and on the test database, without a migration; **no supervisor can be executed and no M6 item below is implemented yet**.
+**Specification:** [006-orchestration.md](specifications/006-orchestration.md) · ADR-0020 (LangGraph evaluated, not adopted), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, checkpoints and duplicate protection). **Branch:** `feature/m6-orchestration` from `v0.5.0`. **Progress:** Phase 0 (design, offline spike) accepted. Phase 1 (roles, delegate pins, `workflow` declaration and publication checks) is implemented and verified in memory and on the test database, without a migration. Phase 2 (sequential delegation, `request.agents`, operator disablement, limits, shared budget, parent/child history) is implemented and verified **in memory mode only**; PostgreSQL mode still refuses supervisors, and a memory-mode history is lost on restart. Nothing below is complete.
 
 The acceptance phrase "idempotency keys prevent duplicate side effects" is met in M6 by two separate mechanisms, *request deduplication* (a repeated request starts nothing) and *completed-step reuse* (a resume does not repeat a successful step). Neither is *external side-effect deduplication*, which only a target can provide and which M6 does not include; a fresh submission can repeat a side effect (specification 006, section 11).
 
-- ⬜ Supervisor-based orchestration
-- ⬜ Sequential execution
+- 🟨 Supervisor-based orchestration (memory mode)
+- 🟨 Sequential execution (memory mode)
 - ⬜ Parallel execution
 - ⬜ Conditional execution
 - ⬜ Agent handoffs
@@ -120,7 +120,7 @@ The acceptance phrase "idempotency keys prevent duplicate side effects" is met i
 - ⬜ Shared execution context (extends `ExecutionContext`: parent/child, shared state)
 - ⬜ State management
 - ⬜ Checkpointing and resume
-- ⬜ Timeout and retry policies
+- 🟨 Timeout and retry policies (deadlines and time slices; no delegation retries yet)
 - ⬜ Failure recovery
 - ⬜ Idempotency
 - ⬜ Compensation and reconciliation

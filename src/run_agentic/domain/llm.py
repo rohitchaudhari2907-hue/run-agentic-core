@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Protocol
 
 from run_agentic.domain.json_types import JsonObject, thaw_json
 
@@ -472,6 +472,64 @@ class _OpenAttempt:
 type AttemptAnnouncer = Callable[[int, ModelRef, datetime], Awaitable[None]]
 
 
+class AttemptBudget(Protocol):
+    """The share of a run's budget that one execution draws on."""
+
+    def allows(self, worst_case_micros: int | None) -> bool: ...
+
+    def reserve(self, number: int, worst_case_micros: int) -> None: ...
+
+    def settle(self, record: "AttemptRecord") -> None: ...
+
+
+class RunBudget:
+    """Cost held by the model attempts of every execution of one supervisor run (M6).
+
+    One entry per ``(execution_id, attempt_number)``: the worst case is reserved before dispatch,
+    replaced by the estimate only when usage is known, and released only when the request
+    certainly never left. One event loop, no threads.
+    """
+
+    def __init__(self, limit_micros: int) -> None:
+        self.limit_micros = limit_micros
+        self._held: dict[tuple[str, int], int] = {}
+
+    @property
+    def held_micros(self) -> int:
+        return sum(self._held.values())
+
+    @property
+    def entries(self) -> Mapping[tuple[str, int], int]:
+        return dict(self._held)
+
+    def for_execution(self, execution_id: str) -> "AttemptBudget":
+        return _ExecutionShare(self, execution_id)
+
+
+class _ExecutionShare:
+    def __init__(self, run: RunBudget, execution_id: str) -> None:
+        self._run = run
+        self._execution_id = execution_id
+
+    def allows(self, worst_case_micros: int | None) -> bool:
+        run = self._run
+        # A route without a price cannot be bounded, so it cannot be dispatched.
+        return (
+            worst_case_micros is not None
+            and run.held_micros + worst_case_micros <= run.limit_micros
+        )
+
+    def reserve(self, number: int, worst_case_micros: int) -> None:
+        self._run._held[(self._execution_id, number)] = worst_case_micros
+
+    def settle(self, record: "AttemptRecord") -> None:
+        key = (self._execution_id, record.number)
+        if not record.dispatched:
+            self._run._held.pop(key, None)
+        elif record.estimated_cost_micros is not None:
+            self._run._held[key] = record.estimated_cost_micros
+
+
 class AttemptLog:
     """Append-only collector of the attempts of **one** execution (one event loop, no threads).
 
@@ -494,7 +552,20 @@ class AttemptLog:
         self._open: dict[int, _OpenAttempt] = {}
         self._next = 1
         self._announcer: AttemptAnnouncer | None = None
+        self._budget: AttemptBudget | None = None
         self.price_table_id = price_table_id
+
+    def set_budget(self, budget: AttemptBudget | None) -> None:
+        """Install the run budget this execution shares (M6; the execution use case does this)."""
+        self._budget = budget
+
+    def budget_allows(self, worst_case_micros: int | None) -> bool:
+        return self._budget is None or self._budget.allows(worst_case_micros)
+
+    def reserve(self, number: int, worst_case_micros: int | None) -> None:
+        """Hold the worst case of attempt ``number`` before it is dispatched."""
+        if self._budget is not None and worst_case_micros is not None:
+            self._budget.reserve(number, worst_case_micros)
 
     def set_announcer(self, announcer: "AttemptAnnouncer | None") -> None:
         """Install the durable "about to dispatch" hook (the execution use case does this)."""
@@ -555,6 +626,8 @@ class AttemptLog:
             ),
         )
         self._records.append(record)
+        if self._budget is not None:  # the one place every attempt is resolved
+            self._budget.settle(record)
         return record
 
     def not_dispatched(self, model: ModelRef, error_code: str) -> AttemptRecord:

@@ -25,6 +25,13 @@ _DOMAIN_STATUS: dict[type[RunAgenticError], int] = {
     domain_errors.HandlerNotRegisteredError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.InvalidQueryError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.OrchestrationUnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+    # M6 delegation
+    domain_errors.AgentDisabledError: HTTPStatus.CONFLICT,
+    domain_errors.DelegateNotPermittedError: HTTPStatus.FORBIDDEN,
+    domain_errors.DelegateNotExecutableError: HTTPStatus.CONFLICT,
+    domain_errors.DelegateDisabledError: HTTPStatus.CONFLICT,
+    domain_errors.DelegateInputInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
+    domain_errors.DelegationLimitExceededError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.AgentInputInvalidError: HTTPStatus.UNPROCESSABLE_ENTITY,
     domain_errors.AgentNotFoundError: HTTPStatus.NOT_FOUND,
     domain_errors.AgentVersionNotFoundError: HTTPStatus.NOT_FOUND,

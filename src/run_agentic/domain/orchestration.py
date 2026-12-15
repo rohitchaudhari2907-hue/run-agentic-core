@@ -22,6 +22,7 @@ MAX_MAPPING_FIELDS: Final = 32
 MAX_FIELD_NAME_LENGTH: Final = 64
 MAX_POINTER_LENGTH: Final = 256
 
+_INDEX = re.compile(r"^(0|[1-9][0-9]{0,8})$")
 _STEP_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # "/input[/...]" or "/steps/<id>/output[/...]"; "~" only as the escapes "~0" and "~1".
 _SEGMENT = r"(?:/(?:[^/~]|~[01])+)*"
@@ -111,6 +112,21 @@ def parse_workflow(runtime_config: JsonObject) -> Workflow:
             raise _invalid((*loc, "delegate"), "Not an agent key.", "pattern")
         steps.append(WorkflowStep(step_id, delegate, _mapping(step["input"], (*loc, "input"))))
     return Workflow(tuple(steps), _mapping(top["output"], ("output",)))
+
+
+def resolve_pointer(document: object, pointer: str) -> tuple[bool, object]:
+    """``(True, value)`` for an RFC 6901 pointer into ``document``; ``(False, None)`` if it
+    leads nowhere."""
+    value = document
+    for segment in pointer.split("/")[1:]:
+        name = segment.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, Mapping) and name in value:
+            value = value[name]
+        elif isinstance(value, list | tuple) and _INDEX.fullmatch(name) and int(name) < len(value):
+            value = value[int(name)]
+        else:
+            return False, None
+    return True, value
 
 
 def workflow_reference_issues(workflow: Workflow, pinned_keys: frozenset[str]) -> list[ErrorIssue]:

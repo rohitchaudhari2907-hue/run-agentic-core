@@ -101,10 +101,11 @@ def test_responses_expose_no_inputs_outputs_or_internals(harness: Harness) -> No
     }  # fmt: skip
     llm_fields = {"usage_status", "model", "attempt_count", "cost", "attempts"}  # added in M4
     tool_fields = {"tool_calls"}  # added in M5
+    delegation_fields = {"parent", "delegations"}  # added in M6
     # additive: every M3 field is still present
-    assert set(item) == m3_fields | llm_fields | tool_fields
-    # a Python run that calls no tool is neither an LLM run nor a tool run
-    assert all(item[name] is None for name in llm_fields | tool_fields)
+    assert set(item) == m3_fields | llm_fields | tool_fields | delegation_fields
+    # a root Python run that calls no tool is neither an LLM run, a tool run nor a delegation
+    assert all(item[name] is None for name in llm_fields | tool_fields | delegation_fields)
 
 
 def test_the_m1_mock_endpoint_is_not_recorded(harness: Harness) -> None:

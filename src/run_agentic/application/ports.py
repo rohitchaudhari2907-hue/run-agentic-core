@@ -17,6 +17,7 @@ from run_agentic.domain.agent_registry import (
     ResolvedAgentVersion,
 )
 from run_agentic.domain.agents import AgentDefinition, AgentInput, AgentResult, ExecutionContext
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.errors import ErrorIssue
 from run_agentic.domain.executions import ExecutionOutcome, ExecutionQuery, ExecutionRecord
 from run_agentic.domain.json_types import JsonObject, JsonValue
@@ -268,6 +269,34 @@ class ExecutionHistoryRepository(Protocol):
         One conditional, idempotent, repeatable operation that is safe to run from several
         processes at once. It never re-runs an agent and never fabricates a result.
         """
+
+
+class DelegationRepository(Protocol):
+    """Parent/child records of supervisor runs (M6). Only the in-memory adapter exists so far;
+    without one, supervisor execution is refused.
+
+    A child's ``record_finished`` (:class:`ExecutionHistoryRepository`) also resolves its
+    delegation, in the same atomic step.
+    """
+
+    async def create_child(self, child: ExecutionRecord, delegation: DelegationRecord) -> bool:
+        """Store the RUNNING child record and its parent link as **one** atomic step.
+
+        This is the child's only start write. ``False`` if the parent is no longer running.
+        """
+        ...
+
+    async def mark_delegation_started(self, child_execution_id: UUID, started_at: datetime) -> bool:
+        """Committed before the delegate's handler is invoked. ``False``: do not invoke it."""
+        ...
+
+    async def record_refusal(self, delegation: DelegationRecord) -> bool:
+        """A delegation refused before any child existed. ``False`` if the parent ended."""
+        ...
+
+    async def list_delegations(self, parent_execution_id: UUID) -> tuple[DelegationRecord, ...]:
+        """In call order."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

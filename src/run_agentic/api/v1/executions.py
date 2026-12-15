@@ -32,12 +32,20 @@ async def list_executions(
     agent_id: UUID | None = None,
     version: Annotated[int | None, Query(ge=1)] = None,
     status_filter: Annotated[ExecutionRecordStatus | None, Query(alias="status")] = None,
+    parent_execution_id: Annotated[
+        UUID | None, Query(description="Only the children of this execution.")
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ExecutionListResponse:
     page = await service.list(
         ExecutionQuery(
-            agent_id=agent_id, version=version, status=status_filter, limit=limit, offset=offset
+            agent_id=agent_id,
+            version=version,
+            status=status_filter,
+            parent_execution_id=parent_execution_id,
+            limit=limit,
+            offset=offset,
         )
     )
     return ExecutionListResponse(
@@ -70,4 +78,5 @@ async def get_execution(
         record,
         await service.get_attempts(execution_id),
         await service.get_tool_calls(execution_id),
+        await service.get_delegations(execution_id),
     )

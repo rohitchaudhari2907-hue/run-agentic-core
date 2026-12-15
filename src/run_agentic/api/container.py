@@ -12,6 +12,7 @@ from datetime import timedelta
 from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.agent_registry import AgentRegistryService
 from run_agentic.application.delegate_pins import DelegatePinService
+from run_agentic.application.delegator import DelegationPolicy
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
 from run_agentic.application.execution_history import (
     ExecutionHistoryService,
@@ -22,6 +23,7 @@ from run_agentic.application.llm_config import LlmPolicy, usd_to_micros
 from run_agentic.application.llm_gateway import LlmGateway
 from run_agentic.application.ports import (
     AgentRepository,
+    DelegationRepository,
     ExecutionHistoryRepository,
     LlmProviderClient,
     McpToolExecutor,
@@ -92,6 +94,8 @@ class PersistenceBundle:
     """M5 tool storage, with the same rule as ``prompts``."""
     tool_invocations: ToolInvocationRepository | None = None
     """M5 record-before-dispatch log. Without it no tool can be invoked."""
+    delegations: DelegationRepository | None = None
+    """M6 parent/child records. Without them supervisor execution is refused."""
 
 
 def build_memory_persistence(settings: Settings) -> PersistenceBundle:
@@ -107,6 +111,7 @@ def build_memory_persistence(settings: Settings) -> PersistenceBundle:
         prompts=InMemoryPromptRepository(),
         tools=InMemoryToolRepository(),
         tool_invocations=history,  # calls live with their execution
+        delegations=history,  # and so do delegations
     )
 
 
@@ -338,6 +343,17 @@ def tool_policy_from_settings(settings: Settings) -> ToolPolicy:
     )
 
 
+def delegation_policy_from_settings(settings: Settings) -> DelegationPolicy:
+    cap = settings.orchestration_max_cost_per_run_usd
+    return DelegationPolicy(
+        max_depth=settings.orchestration_max_depth,
+        max_delegations=settings.orchestration_max_delegations,
+        max_parallel=settings.orchestration_max_parallel_branches,
+        max_run_cost_micros=usd_to_micros(cap) if cap is not None else None,
+        disabled_agents=settings.disabled_agent_keys,
+    )
+
+
 def build_container(
     settings: Settings,
     python_handlers: Mapping[str, PythonAgentHandler] | None = None,
@@ -417,6 +433,8 @@ def build_container(
         history=persistence.history,
         history_write_timeout_seconds=settings.execution_history_write_timeout_seconds,
         tool_invokers=tool_invokers,
+        delegations=persistence.delegations,
+        delegation_policy=delegation_policy_from_settings(settings),
     )
     return Container(
         repository=repository,
@@ -426,7 +444,9 @@ def build_container(
         handler_registry=handler_registry,
         validation_executor=validation_executor,
         persistence=persistence,
-        history=ExecutionHistoryService(persistence.history, persistence.tool_invocations),
+        history=ExecutionHistoryService(
+            persistence.history, persistence.tool_invocations, persistence.delegations
+        ),
         reconciler=ReconcileStaleExecutionsUseCase(
             persistence.history,
             default_grace_seconds=settings.execution_recovery_grace_seconds,

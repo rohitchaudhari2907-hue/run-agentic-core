@@ -1,9 +1,10 @@
-"""Until M6 Phase 2 no runtime is ever created for a supervisor and nothing is recorded."""
+"""Without a delegation store no runtime is created for a supervisor and nothing is recorded."""
 
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from support.builders import NOW, make_agent, make_config
+from support.builders import NOW, make_agent, make_config, make_version
 
 from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.execute_registered_agent import ExecuteRegisteredAgentUseCase
@@ -15,6 +16,7 @@ from run_agentic.domain.agent_registry import (
     AgentRole,
     AgentVersion,
 )
+from run_agentic.domain.agents import AgentInput, ExecutionContext
 from run_agentic.domain.errors import OrchestrationUnavailableError
 from run_agentic.domain.executions import ExecutionQuery
 from run_agentic.domain.json_types import JsonObject
@@ -74,7 +76,18 @@ async def test_no_runtime_and_no_record(runtime_type: str) -> None:
     assert (await history.list(ExecutionQuery())).total == 0
 
 
-def test_the_workflow_provider_itself_refuses_to_create_a_runtime() -> None:
+async def test_a_workflow_without_a_delegator_runs_nothing() -> None:
     agent = make_agent("boss", runtime_type="workflow", role=AgentRole.SUPERVISOR)
+    config = make_config(
+        runtime_config={
+            "steps": [{"id": "one", "delegate": "lookup", "input": {}}],
+            "output": {},
+        }
+    )
+    version = make_version(agent, 1)
+    runtime = WorkflowRuntimeProvider().create_runtime(agent, replace(version, config=config))
+    context = ExecutionContext.create(correlation_id="boundary-0002", timeout_seconds=1)
     with pytest.raises(OrchestrationUnavailableError):
-        WorkflowRuntimeProvider().create_runtime(agent, None)  # type: ignore[arg-type]
+        await runtime.execute(
+            replace(version, config=config).definition(), AgentInput(data={}), context
+        )

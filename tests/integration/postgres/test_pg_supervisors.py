@@ -126,3 +126,23 @@ def test_publish_checks_stored_delegates_and_execution_is_refused(
     ).scalar_one()
     owner_connection.commit()
     assert rows == 0
+
+
+def test_no_execution_has_a_parent_in_postgresql_yet(
+    clean_tables: None, pg_settings: IntegrationTestDatabaseSettings
+) -> None:
+    """The child filter must not be ignored: without delegation storage it matches nothing."""
+    app = create_app(settings_for(pg_settings))
+    options = {"loop_factory": selector_loop_factory}
+    with TestClient(app, raise_server_exceptions=False, backend_options=options) as api:
+        agent_id = api.post(AGENTS, json=body("pg-solo", "specialist")).json()["agent"]["id"]
+        api.post(f"{AGENTS}/{agent_id}/versions/1/publish", json={"expected_revision": 1})
+        run = api.post(f"{AGENTS}/{agent_id}/execute", json={"input": {}})
+        assert run.status_code == 200, run.text
+        execution_id = run.json()["execution_id"]
+
+        assert api.get("/api/v1/executions").json()["total"] == 1
+        children = api.get("/api/v1/executions", params={"parent_execution_id": execution_id})
+        assert children.json()["total"] == 0
+        record = api.get(f"/api/v1/executions/{execution_id}").json()
+        assert (record["parent"], record["delegations"]) == (None, None)

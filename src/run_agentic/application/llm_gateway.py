@@ -256,6 +256,7 @@ class LlmGateway:
                 break  # a fallback route that cannot run: surface the primary's failure
             retry_index = 0
             reserved = len(routes) - route_index - 1  # one attempt is kept for each later route
+            worst_case = self._worst_case_micros(route, input_estimate, config.max_output_tokens)
             while attempts_left > 0:
                 try:
                     self._check_budget(route, budget, input_estimate, config, log)
@@ -267,7 +268,7 @@ class LlmGateway:
                 attempts_left -= 1
                 try:
                     return await self._attempt(
-                        client, route, config, output_schema, data, timeout, log
+                        client, route, config, output_schema, data, timeout, log, worst_case
                     )
                 except LlmProviderError as failure:
                     last_error, last_kind = _error_for(failure), failure.kind
@@ -339,6 +340,10 @@ class LlmGateway:
         config: LlmAgentConfig,
         log: AttemptLog,
     ) -> None:
+        next_worst = self._worst_case_micros(route, input_estimate, config.max_output_tokens)
+        if not log.budget_allows(next_worst):  # M6: the budget shared by a supervisor run
+            log.not_dispatched(route, LlmBudgetExceededError.code)
+            raise _Stop(LlmBudgetExceededError())
         if budget is None:
             return
         spent = 0
@@ -352,7 +357,6 @@ class LlmGateway:
                     attempt.model, input_estimate, config.max_output_tokens
                 )
                 spent += worst if worst is not None else budget
-        next_worst = self._worst_case_micros(route, input_estimate, config.max_output_tokens)
         if next_worst is None or spent + next_worst > budget:
             log.not_dispatched(route, LlmBudgetExceededError.code)
             raise _Stop(LlmBudgetExceededError())
@@ -390,6 +394,7 @@ class LlmGateway:
         data: JsonObject,
         attempt_seconds: float,
         log: AttemptLog,
+        worst_case_micros: int | None = None,
     ) -> GatewayResult:
         request = LlmRequest(
             model=route,
@@ -403,6 +408,7 @@ class LlmGateway:
             user_text=config.user_text,
         )
         number = log.begin(route)
+        log.reserve(number, worst_case_micros)  # released below if the request never leaves
         fields = {"llm_provider": route.provider, "llm_model": route.model, "llm_attempt": number}
         try:
             await log.announce_dispatch(number)  # durable BEFORE the provider is called

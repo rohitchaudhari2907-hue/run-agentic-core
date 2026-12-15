@@ -6,9 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
+from typing import NoReturn, Protocol
+from uuid import UUID
 
+from run_agentic.domain.errors import RunAgenticError
 from run_agentic.domain.json_types import JsonObject, freeze_json_object
-from run_agentic.domain.llm import AttemptLog
+from run_agentic.domain.llm import AttemptLog, RunBudget
 from run_agentic.domain.tools import ToolCaller
 
 
@@ -83,12 +86,55 @@ class AgentResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ParentLink:
+    """Where a delegated execution came from."""
+
+    execution_id: UUID
+    sequence: int
+    depth: int
+
+
+@dataclass(slots=True)
+class RunTree:
+    """Limits and counters shared by every execution of one supervisor run (M6). Mutable, and
+    used by one event loop only."""
+
+    max_depth: int
+    max_delegations: int
+    max_parallel: int
+    budget: RunBudget | None = None
+    delegations: int = 0
+    """Children created so far, anywhere in the tree."""
+
+
+class AgentCaller(Protocol):
+    """How a supervisor execution delegates. It is closed when that execution ends."""
+
+    async def invoke(
+        self, key: str, arguments: Mapping[str, object], *, step: str | None = None
+    ) -> JsonObject:
+        """Run the pinned version of ``key`` and return its validated output (untrusted data)."""
+        ...
+
+    async def refuse(
+        self, key: str, error: RunAgenticError, *, step: str | None = None
+    ) -> NoReturn:
+        """Record a delegation that cannot be dispatched and raise ``error``."""
+        ...
+
+    async def close(self) -> None:
+        """Stop accepting delegations and cancel any that are still running."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionContext:
     """Immutable, per-execution context. One instance is created for each execution.
 
     ``execution_id`` is generated independently of ``correlation_id`` (which identifies the
-    inbound request). ``deadline`` is a ``time.monotonic()`` timestamp. Future capabilities
-    (tenant, parent execution, shared state, budgets) will be added as new optional fields.
+    inbound request; children of a supervisor inherit it). ``deadline`` is a
+    ``time.monotonic()`` timestamp. Future capabilities (tenant, shared state) will be added as
+    new optional fields.
     """
 
     execution_id: str
@@ -99,6 +145,14 @@ class ExecutionContext:
     """M4: collector for model attempts, owned by the execution use case (``None`` elsewhere)."""
     tools: ToolCaller | None = field(default=None, compare=False)
     """M5: the tools this execution may call, owned and closed by the execution use case."""
+    parent: ParentLink | None = None
+    """M6: set on a delegated execution."""
+    call_stack: tuple[str, ...] = ()
+    """M6: agent keys from the root execution down to this one."""
+    tree: RunTree | None = field(default=None, compare=False)
+    """M6: set for every execution of a supervisor run."""
+    agents: AgentCaller | None = field(default=None, compare=False)
+    """M6: the delegates of a supervisor execution (``None`` for every other agent)."""
 
     @classmethod
     def create(
@@ -108,13 +162,20 @@ class ExecutionContext:
         timeout_seconds: float,
         metadata: Mapping[str, str] | None = None,
         attempts: AttemptLog | None = None,
+        execution_id: UUID | None = None,
+        parent: ParentLink | None = None,
+        call_stack: tuple[str, ...] = (),
+        tree: RunTree | None = None,
     ) -> "ExecutionContext":
         return cls(
-            execution_id=str(uuid.uuid4()),
+            execution_id=str(execution_id or uuid.uuid4()),
             correlation_id=correlation_id,
             deadline=time.monotonic() + timeout_seconds,
             metadata=MappingProxyType(dict(metadata or {})),
             attempts=attempts,
+            parent=parent,
+            call_stack=call_stack,
+            tree=tree,
         )
 
     def remaining_seconds(self) -> float:

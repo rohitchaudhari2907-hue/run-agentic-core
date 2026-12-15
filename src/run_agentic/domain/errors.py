@@ -64,10 +64,43 @@ class UnsupportedRoleError(RunAgenticError):
 
 
 class OrchestrationUnavailableError(RunAgenticError):
-    """Supervisors can be registered and published, but not yet executed (specification 006)."""
+    """This storage backend cannot run supervisors yet: it keeps no delegations (spec 006)."""
 
     code = "ORCHESTRATION_UNAVAILABLE"
     default_message = "Supervisor execution is not available yet."
+
+
+# --- delegation (M6) --------------------------------------------------------------------
+
+
+class AgentDisabledError(RunAgenticError):
+    code = "AGENT_DISABLED"
+    default_message = "The agent is disabled by the operator."
+
+
+class DelegateNotPermittedError(RunAgenticError):
+    code = "DELEGATE_NOT_PERMITTED"
+    default_message = "The supervisor may not delegate to this agent."
+
+
+class DelegateNotExecutableError(RunAgenticError):
+    code = "DELEGATE_NOT_EXECUTABLE"
+    default_message = "The pinned delegate version cannot be executed."
+
+
+class DelegateDisabledError(RunAgenticError):
+    code = "DELEGATE_DISABLED"
+    default_message = "The delegate is disabled by the operator."
+
+
+class DelegateInputInvalidError(RunAgenticError):
+    code = "DELEGATE_INPUT_INVALID"
+    default_message = "The delegate input does not satisfy its input schema."
+
+
+class DelegationLimitExceededError(RunAgenticError):
+    code = "DELEGATION_LIMIT_EXCEEDED"
+    default_message = "The delegation limit of this run was exceeded."
 
 
 class HandlerNotRegisteredError(RunAgenticError):

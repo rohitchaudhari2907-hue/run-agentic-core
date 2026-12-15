@@ -46,7 +46,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Table, func, insert, select, update
+from sqlalchemy import ColumnElement, Table, false, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from run_agentic.domain.agent_registry import Page
@@ -228,6 +228,9 @@ def _filters(query: ExecutionQuery) -> list[ColumnElement[bool]]:
         conditions.append(EXECUTIONS.c.agent_version == query.version)
     if query.status is not None:
         conditions.append(EXECUTIONS.c.status == query.status.value)
+    if query.parent_execution_id is not None:
+        # No delegations are stored here yet (M6 Phase 4), so no execution has a parent.
+        conditions.append(false())
     return conditions
 
 

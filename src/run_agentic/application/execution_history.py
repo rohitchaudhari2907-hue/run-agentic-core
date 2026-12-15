@@ -5,8 +5,13 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from run_agentic.application.ports import ExecutionHistoryRepository, ToolInvocationRepository
+from run_agentic.application.ports import (
+    DelegationRepository,
+    ExecutionHistoryRepository,
+    ToolInvocationRepository,
+)
 from run_agentic.domain.agent_registry import Page
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.errors import ExecutionNotFoundError
 from run_agentic.domain.executions import ExecutionQuery, ExecutionRecord
 from run_agentic.domain.llm import AttemptRecord
@@ -22,9 +27,17 @@ class ExecutionHistoryService:
         self,
         history: ExecutionHistoryRepository,
         invocations: ToolInvocationRepository | None = None,
+        delegations: DelegationRepository | None = None,
     ) -> None:
         self._history = history
         self._invocations = invocations
+        self._delegations = delegations
+
+    async def get_delegations(self, execution_id: UUID) -> tuple[DelegationRecord, ...]:
+        """What one execution delegated or was refused, in call order."""
+        if self._delegations is None:
+            return ()
+        return await self._delegations.list_delegations(execution_id)
 
     async def get_tool_calls(self, execution_id: UUID) -> tuple[ToolInvocationRecord, ...]:
         """Ordered tool calls and refusals of one execution (metadata only)."""

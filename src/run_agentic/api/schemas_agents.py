@@ -13,6 +13,7 @@ from run_agentic.domain.agent_registry import (
     AgentRole,
 )
 from run_agentic.domain.agents import ExecutionStatus
+from run_agentic.domain.delegation import DelegationOutcome
 from run_agentic.domain.tools import InvocationOutcome, ToolKind
 
 
@@ -230,6 +231,28 @@ class ToolCallResponse(BaseModel):
     result_bytes: int | None
 
 
+class DelegationResponse(BaseModel):
+    """One delegation of a supervisor execution. Never contains an input or an output."""
+
+    sequence: int = Field(description="Call order within the parent, from 1.")
+    step: str | None = Field(description="Workflow step; `null` for a Python supervisor.")
+    agent_key: str
+    version: int | None = Field(description="Pinned version; `null` if the key was not pinned.")
+    child_execution_id: UUID | None = Field(
+        description="`null` when the delegation was refused: no child exists."
+    )
+    dispatched: bool = Field(
+        description=(
+            "`true` once the delegate's handler may have run. It does not say that anything was "
+            "sent outside the server; the child's attempts and tool calls do."
+        )
+    )
+    outcome: DelegationOutcome | None = Field(description="`null` while unresolved.")
+    error_code: str | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
 class AgentExecuteResponse(BaseModel):
     execution_id: str
     correlation_id: str
@@ -257,6 +280,10 @@ class AgentExecuteResponse(BaseModel):
     prompt: PromptReferenceInfo | None = Field(
         default=None,
         description="Pinned prompt key and version; `null` for agents with inline instructions.",
+    )
+    delegations: list[DelegationResponse] | None = Field(
+        default=None,
+        description="Supervisors only: what was delegated or refused, in call order.",
     )
     tool_calls: list[ToolCallResponse] | None = Field(
         default=None,

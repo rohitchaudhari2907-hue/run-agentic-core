@@ -1,11 +1,14 @@
-"""Supervisors over HTTP (M6 Phase 1): register, publish, refuse to execute."""
+"""Supervisors over HTTP: register, publish, and refuse to execute without a delegation store
+(the PostgreSQL situation until M6 Phase 4). Delegation itself: ``test_delegation_api.py``."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from run_agentic.api.container import build_memory_persistence
 from run_agentic.application.python_handlers import HandlerRequest, HandlerResult
 from run_agentic.core.config import Settings
 from run_agentic.main import create_app
@@ -22,6 +25,15 @@ async def counting(request: HandlerRequest) -> HandlerResult:
 
 @pytest.fixture
 def api() -> Iterator[TestClient]:
+    yield from _client(with_delegations=True)
+
+
+@pytest.fixture
+def api_without_delegations() -> Iterator[TestClient]:
+    yield from _client(with_delegations=False)
+
+
+def _client(*, with_delegations: bool) -> Iterator[TestClient]:
     CALLS.clear()
     settings = Settings(
         _env_file=None,
@@ -30,7 +42,10 @@ def api() -> Iterator[TestClient]:
         llm_providers="fake",
         llm_allowed_models="fake:*",
     )
-    app = create_app(settings, python_handlers={"counting": counting})
+    persistence = build_memory_persistence(settings)
+    if not with_delegations:
+        persistence = replace(persistence, delegations=None)
+    app = create_app(settings, python_handlers={"counting": counting}, persistence=persistence)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client
 
@@ -206,7 +221,10 @@ def test_a_draft_update_applies_the_same_rules(api: TestClient) -> None:
 
 
 @pytest.mark.parametrize("runtime", ["workflow", "python"])
-def test_a_supervisor_is_refused_before_anything_happens(api: TestClient, runtime: str) -> None:
+def test_a_supervisor_is_refused_before_anything_happens(
+    api_without_delegations: TestClient, runtime: str
+) -> None:
+    api = api_without_delegations
     published(api, body("lookup", runtime="python"))
     agent_id = published(api, supervisor("boss", ("lookup", 1), runtime=runtime))
     for request in ({"input": {"q": 1}}, {"input": {"q": 1}, "version": 1}):

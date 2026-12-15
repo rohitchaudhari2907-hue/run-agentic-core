@@ -1,4 +1,4 @@
-# Architecture Overview (v0.5.0, with M6 planned)
+# Architecture Overview (v0.5.0, with M6 in progress)
 
 RUN Agentic Core is a **modular monolith** following pragmatic Clean Architecture. See ADR-0001.
 
@@ -33,7 +33,7 @@ RUN Agentic Core is a **modular monolith** following pragmatic Clean Architectur
 
 ## Execution context
 
-`ExecutionContext` is an immutable per-execution dataclass: `execution_id`, `correlation_id`, `deadline`, read-only `metadata`, and two optional per-execution objects, `attempts` (M4) and `tools` (M5). There is no shared mutable state between executions. Parent execution, delegation and tree budgets are planned for M6.
+`ExecutionContext` is an immutable per-execution dataclass: `execution_id`, `correlation_id`, `deadline`, read-only `metadata`, and two optional per-execution objects, `attempts` (M4) and `tools` (M5). Since M6 Phase 2 it also carries `parent`, `call_stack`, `agents` and `tree`; `tree` (the delegation count and run budget of one supervisor run) is the only state shared between executions.
 
 ## Error and logging conventions
 
@@ -87,9 +87,9 @@ The `llm` runtime calls `LlmGateway`, which owns routing, retries, fallback, dea
 
 Only trusted Python handlers call tools; no model receives a tool or a tool result. REST and MCP reach only operator-named connections. Tool output is untrusted data (ADR-0018, ADR-0019).
 
-## M6: Orchestration (Phase 1 implemented; execution planned)
+## M6: Orchestration (Phases 1 and 2 implemented)
 
-Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pins, the `workflow` runtime declaration (`domain/orchestration.py`), publication checks (`DelegatePinService`, `AgentRepository.find_version`) and a refusal in `ExecuteRegisteredAgentUseCase` before anything is recorded. Planned:
+Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pins, the `workflow` runtime declaration (`domain/orchestration.py`), publication checks (`DelegatePinService`, `AgentRepository.find_version`) and, in memory mode, sequential delegation through `AgentDelegator`. Children run through the same use case; `DelegationRepository` stores the child record with its parent link in one step and resolves the delegation with the child's terminal write. Without that store (PostgreSQL) a supervisor is refused before anything is recorded.
 
 ```
  workflow runtime │ Python supervisor ──▶ AgentDelegator ──▶ ExecuteRegisteredAgentUseCase (child)

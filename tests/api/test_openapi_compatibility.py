@@ -3,7 +3,7 @@
 ``baseline/openapi_v0_4_0.json`` and ``openapi_v0_5_0.json`` were generated from the released
 ``v0.4.0`` (``71d60fd``) and ``v0.5.0`` (``034bc04``) code, with ``docs_enabled=True`` and the
 default settings. The only changes to existing items are the ones listed here: optional
-properties, and two descriptions that M6 made untrue.
+properties, one optional query parameter, and two descriptions that M6 made untrue.
 """
 
 import json
@@ -36,6 +36,20 @@ def test_baseline_describes_the_released_api(baseline: dict[str, Any]) -> None:
     assert sum(len(item) for item in baseline["paths"].values()) == 17
 
 
+# Existing operations that may gain exactly these optional query parameters.
+ADDITIVE_QUERY_PARAMETERS = {("/api/v1/executions", "get"): {"parent_execution_id"}}
+
+
+def _without_added_parameters(path: str, method: str, operation: Any) -> Any:
+    added = ADDITIVE_QUERY_PARAMETERS.get((path, method))
+    if added is None:
+        return operation
+    new = [p for p in operation["parameters"] if p["name"] in added]
+    assert {p["name"] for p in new} == added
+    assert all(p["in"] == "query" and not p["required"] for p in new)
+    return {**operation, "parameters": [p for p in operation["parameters"] if p not in new]}
+
+
 def test_every_baseline_operation_is_unchanged(
     baseline: dict[str, Any], current: dict[str, Any]
 ) -> None:
@@ -43,15 +57,16 @@ def test_every_baseline_operation_is_unchanged(
         assert path in current["paths"], f"path removed: {path}"
         for method, operation in operations.items():
             assert method in current["paths"][path], f"operation removed: {method} {path}"
-            assert current["paths"][path][method] == operation, f"changed: {method} {path}"
+            now = _without_added_parameters(path, method, current["paths"][path][method])
+            assert now == operation, f"changed: {method} {path}"
 
 
 # Existing schemas that may gain exactly these optional response properties (backward compatible).
 ADDITIVE_OPTIONAL_PROPERTIES = {
     "AgentConfigRequest": {"tools", "delegates"},
     "AgentConfigResponse": {"tools", "delegates"},
-    "AgentExecuteResponse": {"prompt", "tool_calls"},
-    "ExecutionResponse": {"tool_calls"},
+    "AgentExecuteResponse": {"prompt", "tool_calls", "delegations"},
+    "ExecutionResponse": {"tool_calls", "parent", "delegations"},
 }
 
 
@@ -95,26 +110,36 @@ def test_only_m5_registry_paths_were_added(
         assert set(current["paths"][path]) == set(baseline["paths"][path])
 
 
-def test_m6_phase_1_changes_to_v0_5_0_are_exactly_these(current: dict[str, Any]) -> None:
+def test_m6_changes_to_v0_5_0_are_exactly_these(current: dict[str, Any]) -> None:
     released = json.loads(BASELINE_V050.read_text(encoding="utf-8"))
     now = json.loads(json.dumps(current))
-    assert now["paths"] == released["paths"]  # no new, removed or changed operation
+    for path, operations in now["paths"].items():  # no new or removed operation
+        for method in operations:
+            operations[method] = _without_added_parameters(path, method, operations[method])
+    assert now["paths"] == released["paths"]
     assert now["tags"] == released["tags"]
     before, after = released["components"]["schemas"], now["components"]["schemas"]
-    assert set(after) - set(before) == {"DelegatePinModel"}
+    assert set(after) - set(before) == {
+        "DelegatePinModel",
+        "DelegationOutcome",
+        "DelegationResponse",
+        "ParentResponse",
+    }
     assert set(before) - set(after) == set()
     changed = {name for name in before if after[name] != before[name]}
-    assert changed == {
-        "AgentConfigRequest",
-        "AgentConfigResponse",
-        "AgentRole",
-        "RegisterAgentRequest",
+    optional = {
+        "AgentConfigRequest": {"delegates"},
+        "AgentConfigResponse": {"delegates"},
+        "AgentExecuteResponse": {"delegations"},
+        "ExecutionResponse": {"parent", "delegations"},
     }
-    for name in ("AgentConfigRequest", "AgentConfigResponse"):
+    assert changed == {*optional, "AgentRole", "RegisterAgentRequest"}
+    for name, expected in optional.items():
         added = set(after[name]["properties"]) - set(before[name]["properties"])
-        assert added == {"delegates"}
-        assert "delegates" not in after[name].get("required", [])
-        del after[name]["properties"]["delegates"]
+        assert added == expected
+        assert not expected & set(after[name].get("required", []))
+        for field in expected:
+            del after[name]["properties"][field]
         assert after[name] == before[name]
     for name in ("AgentRole", "RegisterAgentRequest"):
         assert _without_m6_descriptions(name, after[name]) == _without_m6_descriptions(

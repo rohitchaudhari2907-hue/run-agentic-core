@@ -9,6 +9,7 @@ from run_agentic.api.schemas_agents import (
     AgentResponse,
     CostInfo,
     DelegatePinModel,
+    DelegationResponse,
     ExecutionConfigResponse,
     ModelInfo,
     PromptReferenceInfo,
@@ -16,7 +17,11 @@ from run_agentic.api.schemas_agents import (
     ToolPinModel,
     VersionResponse,
 )
-from run_agentic.api.schemas_executions import AttemptResponse, ExecutionResponse
+from run_agentic.api.schemas_executions import (
+    AttemptResponse,
+    ExecutionResponse,
+    ParentResponse,
+)
 from run_agentic.application.agent_registry import AgentConfigInput
 from run_agentic.application.llm_config import micros_to_usd
 from run_agentic.domain.agent_registry import (
@@ -25,6 +30,7 @@ from run_agentic.domain.agent_registry import (
     AgentSummary,
     AgentVersion,
 )
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.executions import ExecutionRecord
 from run_agentic.domain.json_types import thaw_json
 from run_agentic.domain.llm import AttemptRecord, ModelRunSummary
@@ -148,6 +154,7 @@ def to_execution_response(
     record: ExecutionRecord,
     attempts: tuple[AttemptRecord, ...] | None = None,
     tool_calls: tuple[ToolInvocationRecord, ...] = (),
+    delegations: tuple[DelegationRecord, ...] = (),
 ) -> ExecutionResponse:
     usage = record.usage
     return ExecutionResponse(
@@ -174,8 +181,38 @@ def to_execution_response(
         error_code=record.error_code,
         attempts=None if not attempts else [to_attempt_response(a) for a in attempts],
         tool_calls=to_tool_calls(tool_calls),
+        parent=(
+            None
+            if record.parent is None
+            else ParentResponse(
+                execution_id=record.parent.execution_id,
+                sequence=record.parent.sequence,
+                depth=record.parent.depth,
+            )
+        ),
+        delegations=to_delegations(delegations),
         **model_run_fields(record.model_run),
     )
+
+
+def to_delegations(records: tuple[DelegationRecord, ...]) -> list[DelegationResponse] | None:
+    if not records:
+        return None
+    return [
+        DelegationResponse(
+            sequence=r.sequence,
+            step=r.step,
+            agent_key=r.agent_key,
+            version=r.version,
+            child_execution_id=r.child_execution_id,
+            dispatched=r.dispatched,
+            outcome=r.outcome,
+            error_code=r.error_code,
+            created_at=r.created_at,
+            completed_at=r.completed_at,
+        )
+        for r in records
+    ]
 
 
 def prompt_reference_info(

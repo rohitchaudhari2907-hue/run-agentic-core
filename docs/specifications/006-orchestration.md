@@ -1,6 +1,6 @@
 # Specification 006 - Orchestration (M6)
 
-Status: **Phase 1 implemented (section 15.1): supervisors can be registered and published, not executed. Everything else is design.** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). API shapes, settings and error codes of later phases are **provisional**. Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
+Status: **Phases 1 and 2 implemented (sections 15.1 and 15.2): supervisors run sequential delegation in memory mode; PostgreSQL mode still refuses to execute them. Everything else is design.** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). API shapes, settings and error codes of later phases are **provisional**. Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
 
 ## 1. Goal and roadmap acceptance
 
@@ -92,7 +92,9 @@ Child input is validated against the child's schema before the child is created;
 - **Handoff** is a terminal delegation: its output becomes the supervisor's output, must satisfy the supervisor's output schema, and `output` is not used on that path.
 - **Nesting:** a delegate may itself be a supervisor.
 - **State** is the read-only document `{input, steps}`. There is no shared mutable state.
-- **What is accepted today (Phase 1):** `steps` of `{id, delegate, input}` (1 to 16) and `output`, both mappings of field name to pointer. `when`, `parallel`, `handoff`, `first_of` and `compensate` are rejected as unsupported until the phase that executes them.
+- **What is accepted today (Phases 1 and 2):** `steps` of `{id, delegate, input}` (1 to 16) and `output`, both mappings of field name to pointer. `when`, `parallel`, `handoff`, `first_of` and `compensate` are rejected as unsupported until the phase that executes them.
+- **Missing values:** a step input whose pointer leads nowhere refuses the delegation (`DELEGATE_INPUT_INVALID`, type `missing`); RUN never dispatches an input other than the declared one. A missing `output` source is `AGENT_OUTPUT_INVALID`.
+- **Errors:** a child's error is the supervisor's error, with the same code and status. A child that exceeds its time slice therefore ends the supervisor as `timed_out`.
 
 ### 4.1 Parallel steps and merge rules
 
@@ -109,6 +111,7 @@ A step may declare `compensate: {delegate, input}`. After a definitive workflow 
 Their control flow is code and cannot be reconstructed from records. Policy:
 
 - they may delegate through `request.agents`, to pinned keys only, sequentially or concurrently within the branch limit;
+- the interface closes when the handler returns or the execution ends: later calls raise `DELEGATE_NOT_PERMITTED`, and a child still running then is cancelled and recorded as `cancelled`;
 - they get the same delegation records, limits, budget reservations and reconciliation as workflows;
 - **they are not resumable** (`RUN_NOT_RESUMABLE`), no checkpoint payload is stored for them, and they have no step retry or compensation;
 - a Python supervisor used as a delegate is treated as one opaque leaf step (section 8).
@@ -127,6 +130,8 @@ Four distinct events, each durable:
 | 4 | **Resolved**: the child's terminal write resolves the delegation in the same transaction | when the child ends | the outcome is not known from this record |
 
 Delegation outcomes: `succeeded`, `failed`, `timed_out`, `cancelled`, `not_dispatched` (refused, or never started) and `outcome_unknown` (the child did not complete, and it was interrupted or one of its model attempts or tool calls is `outcome_unknown`). A child that completes with a valid output is `succeeded`, even if its handler caught an unknown tool outcome; that call stays visible in the child's history. In the API `dispatched` means "the handler-start mark exists".
+
+A refusal is recorded on the parent with outcome `not_dispatched`, its code and no child. At most four refusals or children per allowed delegation are recorded for one supervisor; further calls raise `DELEGATION_LIMIT_EXCEEDED` unrecorded.
 
 **Reconciliation** processes a stale tree in one transaction:
 
@@ -189,6 +194,15 @@ In M6 `blocked` is final: RUN offers no way to declare that a write did or did n
 **Limits** (operator caps; a supervisor may set lower values): depth 3, delegations per run 16, parallel branches 4, the same key once on the stack. Depth, count and budget accumulate across resumes; time does not.
 
 **Tree budget** (only when the operator or the supervisor sets one; the stricter wins). The M4 per-execution pre-flight is unchanged. In addition, a durable **reservation** keyed by `(execution_id, attempt_number)` is created in the same transaction as the attempt announcement, with the run locked, holding the worst-case cost. If the sum would exceed the budget, or the route has no price, the attempt is not dispatched (`LLM_BUDGET_EXCEEDED`). Settlement replaces the worst case with the estimate only when usage is known; unknown usage and crashes keep the worst case. Reservations are never reset by a resume.
+
+**As built (Phase 2, memory mode):**
+
+- A child starts only if the parent has at least 0.1 s left after a 0.25 s reserve (fixed values, not settings); otherwise the delegation is refused with `AGENT_TIMEOUT`.
+- The delegation count covers every child in the tree. The concurrency limit applies to each supervisor execution separately, not to the tree.
+- The run budget (`RUN_AGENTIC_ORCHESTRATION_MAX_COST_PER_RUN_USD`) is enforced where cost arises, on each model attempt of the tree, not when a delegation is made. It is held in process memory. A refused attempt is `not_dispatched` in the child, and the delegation is `failed`.
+- Limits come from the operator only. Lower limits set by a supervisor are **not implemented**: the configuration has no field for them yet.
+- A nested supervisor already runs, because it is an ordinary delegate; Phase 3 still owns the other execution shapes.
+- **A client that disconnects does not cancel a run.** It continues to its deadline, as every execution did before M6. A run is cancelled when the server task running it is cancelled, and its running child with it.
 
 ## 11. Three kinds of duplicate protection
 
@@ -274,7 +288,8 @@ The operator opens `GET /api/v1/executions/E1` (provisional fields):
 - `POST /api/v1/executions/{id}/resume`; optional `Idempotency-Key` on execute (section 11.1).
 - Errors keep the existing envelope `{"error": {code, message, correlation_id, details}}`. It has no execution ID field; find a failed run by listing executions for the agent and matching `correlation_id`.
 - New codes: `ORCHESTRATION_UNAVAILABLE`, `AGENT_DISABLED`, `DELEGATE_NOT_PERMITTED` (403), `DELEGATE_NOT_EXECUTABLE`, `DELEGATE_DISABLED`, `DELEGATE_INPUT_INVALID` (422), `DELEGATION_LIMIT_EXCEEDED`, `IDEMPOTENCY_KEY_REUSED` (409), `RESUME_NOT_READY`, `RESUME_IN_PROGRESS`, `RESUME_BLOCKED`, `RUN_ALREADY_COMPLETED`, `RUN_NOT_RESUMABLE`.
-- Settings: `RUN_AGENTIC_DISABLED_AGENTS`, `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH`, `_MAX_DELEGATIONS`, `_MAX_PARALLEL_BRANCHES`, `_MAX_COST_PER_RUN_USD`, `_CHECKPOINT_RETENTION_SECONDS`, `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS`. Only `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (1-10, default 3) exists today.
+- Settings that exist: `RUN_AGENTIC_DISABLED_AGENTS` and `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (1-10, default 3), `_MAX_DELEGATIONS` (1-64, 16), `_MAX_PARALLEL_BRANCHES` (1-16, 4), `_MAX_COST_PER_RUN_USD` (unset). Later: `_CHECKPOINT_RETENTION_SECONDS`, `RUN_AGENTIC_IDEMPOTENCY_RETENTION_SECONDS`.
+- Status codes: `AGENT_DISABLED`, `DELEGATE_NOT_EXECUTABLE` and `DELEGATE_DISABLED` are 409; `DELEGATE_NOT_PERMITTED` 403; `DELEGATE_INPUT_INVALID` and `DELEGATION_LIMIT_EXCEEDED` 422. `delegations` is returned by the execute response and by `GET /executions/{id}`, not by the list.
 
 ## 14. Persistence
 
@@ -316,9 +331,29 @@ Until Phase 2 every supervisor execution is refused, and until Phase 4 it stays 
 
 OpenAPI changes against v0.5.0, all schemas, no operation: new `DelegatePinModel`; optional `delegates` on `AgentConfigRequest` and `AgentConfigResponse`; reworded descriptions of `AgentRole` and `RegisterAgentRequest.role`. Behaviour changes without a schema change: `GET /runtimes` lists `workflow` and three roles; registering `supervisor` or `specialist` is no longer `UNSUPPORTED_ROLE`.
 
+### 15.2 Phase 2 acceptance criteria
+
+1. A `workflow` supervisor and a trusted Python supervisor delegate to the exact pinned version, also after a newer version is published.
+2. Parent and child have separate execution IDs and one correlation ID. The child record and parent link are one atomic step, and a child has exactly one start write.
+3. A refusal (not pinned, archived, disabled, invalid or missing input, recursion, depth, count, concurrency, no time, no room) creates no child, invokes no handler and is recorded on the parent with its code.
+4. The delegate is invoked only after its start mark is stored.
+5. Disablement covers direct and delegated execution. A retained `request.agents` cannot start a child.
+6. Every model attempt of a run is counted once against the shared budget.
+7. No payload in execution history or logs. PostgreSQL mode still refuses supervisors; standalone behaviour, revisions and dependencies are unchanged.
+
+**Met.** Evidence: `tests/api/test_delegation_api.py`, `tests/unit/test_delegation.py`, `test_supervisors_api.py` and `test_pg_supervisors.py` (refusal without a delegation store), and the walkthrough of section 16.2 run against the launcher.
+
+**Verified at the Phase 2 checkpoint (parent `1e1394b`):** full suite with all extras, `--require-postgres` and branch coverage on `run_agentic_test`: 2452 passed, 5 skipped (two in-memory-only contract cases, three live-provider tests), 0 failed; coverage 96.77%; Ruff clean; `uv.lock` and migrations unchanged, revision `0003`. Through the real launcher: story, history reads, v2 pin, invalid input, disabled direct and delegated, timeout, archived target. Automated tests only: cancellation, shared budget, depth, count, recursion, concurrency, retained interface, and the unpinned Python-supervisor refusal.
+
+**Remaining limit and timeout behaviour after Phase 2:** limits come from the operator only; concurrency is counted per supervisor execution, not per tree; a child's timeout ends the parent as `timed_out`; a client disconnect does not cancel a run. Phase 3 addresses the first two.
+
+API changes against v0.5.0, additive: optional `delegations` on `AgentExecuteResponse`; optional `parent` and `delegations` on `ExecutionResponse`; new schemas `DelegationResponse`, `DelegationOutcome` and `ParentResponse`; optional query parameter `parent_execution_id` on `GET /api/v1/executions` (the only operation change); plus the Phase 1 changes of 15.1.
+
 ## 16. Walkthrough
 
-### 16.1 Phase 1: pin, refuse, publish (works now)
+### 16.1 Phase 1: pin, refuse, publish
+
+Steps A to D still work. Since Phase 2, step E executes the supervisor in memory mode (section 16.2); the 503 it shows is now the answer of PostgreSQL mode.
 
 Memory mode: no database, and the data is gone when you stop the server.
 
@@ -376,48 +411,253 @@ Open <http://127.0.0.1:8000/docs>. From each register response copy `agent.id` a
 
 `GET /api/v1/executions?agent_id={SUP}` shows `total: 0`.
 
-### 16.2 Phase 2: delegation (provisional, does not work yet)
+### 16.2 Phase 2: delegation (memory mode)
+
+Start from an empty folder, so that no `.env` file is read, and stop any earlier server first:
 
 ```powershell
-cd D:\RadiQ\AI-Framework\run-agentic-core
+New-Item -ItemType Directory -Force "$env:TEMP\run-agentic-walkthrough" | Out-Null
+cd "$env:TEMP\run-agentic-walkthrough"
 $env:RUN_AGENTIC_REPOSITORY_BACKEND = "memory"
-py -3.12 -m uv run python -m run_agentic serve --host 127.0.0.1 --port 8000
+$env:RUN_AGENTIC_LLM_PROVIDERS = "fake"
+$env:RUN_AGENTIC_LLM_ALLOWED_MODELS = "fake:*"
+$env:RUN_AGENTIC_DISABLED_AGENTS = "retired-lookup"
+py -3.12 -m uv run --project D:\RadiQ\AI-Framework\run-agentic-core --frozen --all-extras python -m run_agentic serve --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000/docs>.
-
-**1.** `POST /api/v1/agents`, then publish version 1 with `{"expected_revision": 1}`:
+Open <http://127.0.0.1:8000/docs>. "Register" means `POST /api/v1/agents`. "Publish" means `POST /api/v1/agents/{id}/versions/1/publish` with:
 
 ```json
-{"key": "datapoint-lookup", "runtime_type": "mock", "role": "specialist",
- "config": {"display_name": "DataPoint lookup (synthetic)",
-  "input_schema": {"type": "object", "properties": {"metric": {"type": "string", "maxLength": 40}},
-                   "required": ["metric"], "additionalProperties": false},
-  "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
-  "runtime_config": {}}}
+{"expected_revision": 1}
 ```
 
-**2.** The same two calls for the supervisor:
+#### A. The story
+
+**A1.** Register the specialist, save `agent.id` as **SPEC**, publish it.
 
 ```json
-{"key": "qsuite-supervisor", "runtime_type": "workflow", "role": "supervisor",
- "config": {"display_name": "Qsuite supervisor (synthetic)",
-  "input_schema": {"type": "object", "properties": {"metric": {"type": "string", "maxLength": 200}},
-                   "required": ["metric"], "additionalProperties": false},
-  "output_schema": {"type": "object", "properties": {"answer": {"type": "object"}}, "required": ["answer"]},
-  "delegates": [{"key": "datapoint-lookup", "version": 1}],
-  "runtime_config": {"steps": [{"id": "lookup", "delegate": "datapoint-lookup",
-                                "input": {"metric": "/input/metric"}}],
-                     "output": {"answer": "/steps/lookup/output/echo"}}}}
+{
+  "key": "datapoint-lookup",
+  "runtime_type": "mock",
+  "role": "specialist",
+  "config": {
+    "display_name": "DataPoint lookup (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 40}},
+      "required": ["metric"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
+    "runtime_config": {}
+  }
+}
 ```
 
-**3. Success:** `POST /api/v1/agents/{supervisor}/execute` with `{"input": {"metric": "defect_rate"}}` gives 200, `output.answer.metric = "defect_rate"` and one `succeeded` delegation with a child execution ID.
-
-**4. Refusal:** execute again with a 60-character `metric`. The supervisor accepts it; the specialist does not. HTTP 422:
+**A2.** Register the supervisor, save its `agent.id` as **SUP**, publish it.
 
 ```json
-{"error": {"code": "DELEGATE_INPUT_INVALID", "message": "The delegate input does not satisfy its input schema.",
-  "correlation_id": "<generated>", "details": [{"loc": ["metric"], "msg": "String is too long.", "type": "maxLength"}]}}
+{
+  "key": "qsuite-supervisor",
+  "runtime_type": "workflow",
+  "role": "supervisor",
+  "config": {
+    "display_name": "Qsuite supervisor (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 200}},
+      "required": ["metric"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"answer": {"type": "object"}}, "required": ["answer"]},
+    "delegates": [{"key": "datapoint-lookup", "version": 1}],
+    "runtime_config": {
+      "steps": [{"id": "lookup", "delegate": "datapoint-lookup", "input": {"metric": "/input/metric"}}],
+      "output": {"answer": "/steps/lookup/output/echo"}
+    }
+  }
+}
 ```
 
-**5. History:** `GET /api/v1/executions?agent_id={supervisor}` shows one `completed` and one `failed` run; the failed one has the `correlation_id` from step 4. Open each by ID: the first lists the child (open it to see `parent`), the second lists a `not_dispatched` delegation with no child.
+**A3.** `POST /api/v1/agents/{SUP}/execute`:
+
+```json
+{"input": {"metric": "defect_rate"}}
+```
+
+Expect 200, `output` = `{"answer": {"metric": "defect_rate"}}` and one entry in `delegations` with `version` 1, `outcome` `succeeded`, `dispatched` true. Save `execution_id` as **PARENT** and `delegations[0].child_execution_id` as **CHILD**.
+
+**A4.** Read the history:
+
+- `GET /api/v1/executions/{PARENT}`: `parent` null, the same `delegations`.
+- `GET /api/v1/executions/{CHILD}`: `parent.execution_id` = PARENT, `depth` 1, the same `correlation_id`, `version` 1.
+- `GET /api/v1/executions?parent_execution_id={PARENT}`: `total` 1, the child.
+
+#### B. The pin holds after a different version 2
+
+**B1.** `GET /api/v1/agents/{SPEC}` and note `revision` (2 if you followed A1). `POST /api/v1/agents/{SPEC}/versions`:
+
+```json
+{"expected_agent_revision": 2}
+```
+
+**B2.** `PUT /api/v1/agents/{SPEC}/versions/2`. Version 2 also requires a `region`:
+
+```json
+{
+  "expected_revision": 1,
+  "config": {
+    "display_name": "DataPoint lookup v2 (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 40}, "region": {"type": "string"}},
+      "required": ["metric", "region"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
+    "runtime_config": {}
+  }
+}
+```
+
+**B3.** `POST /api/v1/agents/{SPEC}/versions/2/publish`:
+
+```json
+{"expected_revision": 2}
+```
+
+**B4.** `POST /api/v1/agents/{SPEC}/execute` with the A3 body: 422 `AGENT_INPUT_INVALID`, because direct execution now uses version 2. Repeat A3 on **SUP**: still 200, `delegations[0].version` 1.
+
+#### C. Invalid mapped input
+
+`POST /api/v1/agents/{SUP}/execute`. The supervisor accepts 60 characters; the specialist does not:
+
+```json
+{"input": {"metric": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
+```
+
+Expect 422 `DELEGATE_INPUT_INVALID`, `details[0].loc` `["metric"]`. Then `GET /api/v1/executions?agent_id={SUP}&status=failed` and open that run: one delegation, `not_dispatched`, `dispatched` false, `child_execution_id` null. `GET /api/v1/executions?parent_execution_id={that id}` has `total` 0.
+
+#### D. A disabled delegate
+
+**D1.** Register, save its ID as **RET**, publish:
+
+```json
+{
+  "key": "retired-lookup",
+  "runtime_type": "mock",
+  "role": "specialist",
+  "config": {
+    "display_name": "Retired lookup (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 40}},
+      "required": ["metric"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
+    "runtime_config": {}
+  }
+}
+```
+
+**D2.** Register, save its ID as **RSUP**, publish (publication is not blocked):
+
+```json
+{
+  "key": "retired-supervisor",
+  "runtime_type": "workflow",
+  "role": "supervisor",
+  "config": {
+    "display_name": "Retired supervisor (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 200}},
+      "required": ["metric"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"answer": {"type": "object"}}, "required": ["answer"]},
+    "delegates": [{"key": "retired-lookup", "version": 1}],
+    "runtime_config": {
+      "steps": [{"id": "lookup", "delegate": "retired-lookup", "input": {"metric": "/input/metric"}}],
+      "output": {"answer": "/steps/lookup/output/echo"}
+    }
+  }
+}
+```
+
+**D3.** Execute **RSUP** with the A3 body: 409 `DELEGATE_DISABLED`. Execute **RET** with the same body: 409 `AGENT_DISABLED`; `GET /api/v1/executions?agent_id={RET}` has `total` 0.
+
+#### E. A child that runs out of time
+
+**E1.** Register and publish. The offline `hang` model never answers:
+
+```json
+{
+  "key": "slow-lookup",
+  "runtime_type": "llm",
+  "role": "specialist",
+  "config": {
+    "display_name": "Slow lookup (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 40}},
+      "required": ["metric"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"echo": {"type": "object"}}, "required": ["echo"]},
+    "runtime_config": {
+      "llm_config_version": 1,
+      "model": {"provider": "fake", "name": "hang"},
+      "instructions": "Never answers.",
+      "generation": {"max_output_tokens": 100}
+    },
+    "execution": {"timeout_seconds": 3}
+  }
+}
+```
+
+**E2.** Register, save its ID as **SSUP**, publish:
+
+```json
+{
+  "key": "slow-supervisor",
+  "runtime_type": "workflow",
+  "role": "supervisor",
+  "config": {
+    "display_name": "Slow supervisor (synthetic)",
+    "input_schema": {
+      "type": "object",
+      "properties": {"metric": {"type": "string", "maxLength": 200}},
+      "required": ["metric"],
+      "additionalProperties": false
+    },
+    "output_schema": {"type": "object", "properties": {"answer": {"type": "object"}}, "required": ["answer"]},
+    "delegates": [{"key": "slow-lookup", "version": 1}],
+    "runtime_config": {
+      "steps": [{"id": "lookup", "delegate": "slow-lookup", "input": {"metric": "/input/metric"}}],
+      "output": {"answer": "/steps/lookup/output/echo"}
+    }
+  }
+}
+```
+
+**E3.** Execute **SSUP** with the A3 body: after about 2.5 seconds, 504 `AGENT_TIMEOUT`. Its run is `timed_out` with a delegation `timed_out`, `dispatched` true; the child shows one attempt, `timed_out`.
+
+#### F. An archived target
+
+`GET /api/v1/agents/{SPEC}` and note `revision`. `POST /api/v1/agents/{SPEC}/archive` (use that number; 4 if you followed B):
+
+```json
+{"expected_agent_revision": 4}
+```
+
+Execute **SUP** with the A3 body: 409 `DELEGATE_NOT_EXECUTABLE`.
+
+Stop the server with Ctrl+C, then:
+
+```powershell
+Remove-Item Env:RUN_AGENTIC_REPOSITORY_BACKEND, Env:RUN_AGENTIC_LLM_PROVIDERS, Env:RUN_AGENTIC_LLM_ALLOWED_MODELS, Env:RUN_AGENTIC_DISABLED_AGENTS
+```
+
+An unpinned delegate from a Python supervisor and a cancelled request cannot be shown with the plain launcher, which registers no handlers. They are covered by `tests/api/test_delegation_api.py`.

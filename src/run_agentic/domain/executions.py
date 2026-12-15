@@ -34,7 +34,7 @@ from typing import Final
 from uuid import UUID
 
 from run_agentic.domain.agent_registry import Page
-from run_agentic.domain.agents import TokenUsage
+from run_agentic.domain.agents import ParentLink, TokenUsage
 from run_agentic.domain.errors import InvalidQueryError, InvalidStateTransitionError
 from run_agentic.domain.llm import (
     AttemptOutcome,
@@ -179,6 +179,8 @@ class ExecutionRecord:
     usage: TokenUsage | None = None
     error_code: str | None = None
     model_run: ModelRunSummary | None = None
+    parent: ParentLink | None = None
+    """M6: the delegation that created this execution (``None`` for a root execution)."""
 
     def __post_init__(self) -> None:
         if not CORRELATION_ID_PATTERN.fullmatch(self.correlation_id):
@@ -262,6 +264,7 @@ class ExecutionQuery:
     agent_id: UUID | None = None
     version: int | None = None
     status: ExecutionRecordStatus | None = None
+    parent_execution_id: UUID | None = None
     limit: int = DEFAULT_PAGE_SIZE
     offset: int = 0
 
@@ -282,6 +285,13 @@ def matches(record: ExecutionRecord, query: ExecutionQuery) -> bool:
         (query.agent_id is None or record.agent_id == query.agent_id)
         and (query.version is None or record.version_number == query.version)
         and (query.status is None or record.status is query.status)
+        and (
+            query.parent_execution_id is None
+            or (
+                record.parent is not None
+                and record.parent.execution_id == query.parent_execution_id
+            )
+        )
     )
 
 

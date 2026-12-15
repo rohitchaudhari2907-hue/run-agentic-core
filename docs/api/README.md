@@ -112,13 +112,23 @@ The execute response and `GET /api/v1/executions/{id}` report `tool_calls`: `seq
 
 A refusal the handler does not catch fails the execution: 403 `TOOL_NOT_PERMITTED` or `TOOL_APPROVAL_REQUIRED`, 409 `TOOL_KIND_DISABLED`, 422 `TOOL_INPUT_INVALID` or `TOOL_LIMIT_EXCEEDED`, 502 `TOOL_OUTPUT_INVALID` or `TOOL_OUTCOME_UNKNOWN`, 503 `TOOL_UNAVAILABLE`, 504 `TOOL_TIMEOUT`. The error body carries `correlation_id` but no execution ID: find the run with `GET /api/v1/executions?agent_id=…&status=failed` and match `correlation_id`.
 
-## Supervisors (M6 Phase 1)
+## Supervisors (M6 Phases 1 and 2)
 
 `role` is `standalone` (default), `specialist` or `supervisor`. A supervisor uses the `workflow` or `python` runtime and needs `config.delegates: [{"key", "version"}]` (exact versions, one per key, at most 16). `workflow` is only for supervisors; its `runtime_config` is `{"steps": [{"id", "delegate", "input"}], "output"}`, where mappings are field name to pointer (`/input/...` or `/steps/<earlier step>/output/...`). Conditions, parallel groups and handoff are rejected until they are implemented.
 
 A draft checks shape and the role rules. Publication (422 `INVALID_AGENT_CONFIGURATION`) requires each pin to be a published version of a non-archived specialist or supervisor (`delegates.<n>.…`: `not_found`, `not_published`, `archived`, `wrong_role`, `self_reference`, `depth_exceeded`) and each step to use a pinned key and earlier outputs (`runtime_config.steps.<n>.…`: `not_pinned`, `unknown_step`). Depth is limited by `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (default 3).
 
-**Executing any supervisor returns 503 `ORCHESTRATION_UNAVAILABLE`** and records nothing. Specialists execute like standalone agents. A configuration without delegates is stored as before; with delegates its `config_schema_version` is 3.
+Specialists execute like standalone agents. A configuration without delegates is stored as before; with delegates its `config_schema_version` is 3.
+
+**Execution** uses the ordinary execute endpoint and runs the pinned delegates in order. It needs the memory backend; **in PostgreSQL mode every supervisor returns 503 `ORCHESTRATION_UNAVAILABLE`** and records nothing.
+
+- The execute response and `GET /api/v1/executions/{id}` list `delegations` (`sequence`, `step`, `agent_key`, `version`, `child_execution_id`, `dispatched`, `outcome`, `error_code`, timestamps). A refused delegation has no child. No input or output is stored.
+- A child is an ordinary execution with its own ID, the parent's correlation ID and `parent {execution_id, sequence, depth}`. `GET /api/v1/executions?parent_execution_id=` lists children.
+- A failed run returns the error of the step that failed; find the run by listing the agent's executions and matching `correlation_id`.
+- Errors: 409 `AGENT_DISABLED`, `DELEGATE_NOT_EXECUTABLE`, `DELEGATE_DISABLED`; 403 `DELEGATE_NOT_PERMITTED`; 422 `DELEGATE_INPUT_INVALID`, `DELEGATION_LIMIT_EXCEEDED`.
+- Settings: `RUN_AGENTIC_DISABLED_AGENTS` (every execution of those keys, direct or delegated), `RUN_AGENTIC_ORCHESTRATION_MAX_DELEGATIONS`, `_MAX_PARALLEL_BRANCHES`, `_MAX_COST_PER_RUN_USD`.
+
+A walkthrough with request bodies is in specification 006, section 16.2.
 
 ## Trying it
 
