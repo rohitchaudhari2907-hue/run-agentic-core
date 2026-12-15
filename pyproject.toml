@@ -79,6 +79,7 @@ known-third-party = ["support", "agent_repository_contract"]
 "tests/**" = ["S101", "S105", "S106"]
 "tests/integration/**" = ["S608", "E501"]  # literal SQL fixtures and data tables
 "scripts/demo/m4_demo.py" = ["E501"]  # long narration lines in a demonstration script
+"scripts/demo/m6_demo.py" = ["E501"]  # long narration lines in a demonstration script
 "tests/contract/agent_search_contract.py" = ["E501", "RUF001", "RUF059"]  # curated Unicode and wide tables
 
 [tool.pytest.ini_options]

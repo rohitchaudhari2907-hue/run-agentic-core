@@ -1,4 +1,4 @@
-# Architecture Overview (v0.5.0, with M6 in progress)
+# Architecture Overview (v0.6.0)
 
 RUN Agentic Core is a **modular monolith** following pragmatic Clean Architecture. See ADR-0001.
 
@@ -87,7 +87,7 @@ The `llm` runtime calls `LlmGateway`, which owns routing, retries, fallback, dea
 
 Only trusted Python handlers call tools; no model receives a tool or a tool result. REST and MCP reach only operator-named connections. Tool output is untrusted data (ADR-0018, ADR-0019).
 
-## M6: Orchestration (Phases 1 to 3 implemented)
+## M6: Orchestration (Phases 1 to 7 implemented)
 
 Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pins, the `workflow` runtime declaration (`domain/orchestration.py`), publication checks (`DelegatePinService`, `AgentRepository.find_version`) and, in memory mode, delegation through `AgentDelegator`: sequential, conditional and parallel workflow steps, nested supervisors and a terminal handoff (`WorkflowRuntime`). The run's `RunTree` holds the shared counters, the budget and the working-delegate places; only leaf delegates take a place. Children run through the same use case; `DelegationRepository` stores the child record with its parent link in one step and resolves the delegation with the child's terminal write. Without that store (PostgreSQL) a supervisor is refused before anything is recorded.
 
@@ -96,5 +96,7 @@ Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pi
                                               │ pins, availability, limits, schema, time slice
                                               └─ delegation record: created → started → resolved
 ```
+
+Since Phases 4 to 6 the same tree runs on PostgreSQL (`agent_delegations`, revisions `0004`-`0006`), with opt-in pre-dispatch retries, declared compensation, request idempotency, and checkpoint-and-resume of declarative workflows (runs, `workflow_checkpoints`, fencing). The acceptance review is section 17 of the specification.
 
 See [specification 006](../specifications/006-orchestration.md) and ADR-0020 to ADR-0022.

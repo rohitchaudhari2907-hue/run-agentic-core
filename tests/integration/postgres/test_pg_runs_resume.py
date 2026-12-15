@@ -313,9 +313,11 @@ def test_injected_a_key_can_be_used_again_once_it_has_expired_even_before_the_pu
 # --- checkpoint and resume ------------------------------------------------------------------------
 
 
-def suspended_run(rig: Rig, host: LiveServer, **register: Any) -> tuple[str, str]:
+def suspended_run(
+    rig: Rig, host: LiveServer, *, nap: float = 1.0, **register: Any
+) -> tuple[str, str]:
     boss = rig.register(Client(host), **register)
-    status, body, _ = execute(host, boss, {"nap": 1.0, "order_id": "1001"}, KEY)
+    status, body, _ = execute(host, boss, {"nap": nap, "order_id": "1001"}, KEY)
     assert status == 504, body  # the first step left no time to start the second
     return boss, str(
         Client(host).get(f"{API}/executions?agent_id={boss}")["items"][0]["execution_id"]
@@ -327,7 +329,9 @@ def test_a_run_resumes_in_another_process_and_the_finished_step_is_not_repeated(
 ) -> None:
     """Real process death between the first run and the resume (no injection)."""
     first = rig.host("first")
-    boss, parent = suspended_run(rig, first)
+    # A wider deadline (and nap) than the default: the resume's fresh deadline also pays for the
+    # cold start of the second process, which on a loaded machine used up a 1.5 second one.
+    boss, parent = suspended_run(rig, first, nap=3.5, timeout=4.0)
     assert rig.steps() == ["first-step"]
     assert run_state(owner_connection, parent) == "suspended"
     assert [r[0] for r in checkpoint_rows(owner_connection)] == ["$input", "first"]
@@ -347,7 +351,8 @@ def test_a_run_resumes_in_another_process_and_the_finished_step_is_not_repeated(
     assert {r[1:] for r in checkpoint_rows(owner_connection)} == {(True, True)}  # cleared at close
     assert resume(second, parent)[1]["error"]["code"] == "RUN_ALREADY_COMPLETED"
     # The idempotency key of the original request still names the original execution.
-    assert execute(second, boss, {"nap": 1.0, "order_id": "1001"}, KEY)[1]["execution_id"] == parent
+    replay = execute(second, boss, {"nap": 3.5, "order_id": "1001"}, KEY)
+    assert replay[1]["execution_id"] == parent
     assert rig.steps() == ["first-step", "second-step"]
 
 

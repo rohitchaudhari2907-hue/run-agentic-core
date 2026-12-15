@@ -1,6 +1,6 @@
 # Specification 006 - Orchestration (M6)
 
-Status: **Phases 1 to 3 implemented (sections 15.1 to 15.3): supervisors run sequential, conditional and parallel delegation, nested supervisors and a terminal handoff in memory mode; PostgreSQL mode still refuses to execute them. Everything else is design.** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). API shapes, settings and error codes of later phases are **provisional**. Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
+Status: **Phases 1 to 7 implemented and verified (sections 15 and 17): supervisors run sequential, conditional and parallel delegation, nested supervisors and a terminal handoff in memory mode and on PostgreSQL, with delegation retries, declared compensation, request idempotency and checkpoint-and-resume of declarative workflows; version 0.6.0 is prepared locally (not tagged).** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
 
 ## 1. Goal and roadmap acceptance
 
@@ -452,6 +452,8 @@ Evidence: `tests/unit/test_resume_recovery.py` (review closure: controlled clock
 
 ## 16. Walkthrough
 
+Complete beginner guide and repeatable demonstration (Phase 7, supersedes the per-phase guides for a first read): [docs/testing/m6-manual-walkthrough.md](../testing/m6-manual-walkthrough.md), `scripts\demo\m6_demo.ps1` (section 17).
+
 Phase 6 (idempotency and resume): [docs/testing/m6-phase6-resume-idempotency-walkthrough.md](../testing/m6-phase6-resume-idempotency-walkthrough.md).
 
 Phase 5 (retries and compensation): [docs/testing/m6-phase5-retry-compensation-walkthrough.md](../testing/m6-phase5-retry-compensation-walkthrough.md) (section 16.5 below).
@@ -774,3 +776,73 @@ The complete step-by-step guide, with every request body, is [docs/testing/m6-ph
 ### 16.4 Phase 4: a supervisor survives a process crash (PostgreSQL test database)
 
 The complete guide is [docs/testing/m6-phase4-restart-walkthrough.md](../testing/m6-phase4-restart-walkthrough.md). It starts `scripts/demo/m6_restart_host.py` (the normal server on `run_agentic_test`, offline `fake` model, recovery grace 0, no demo handlers), runs a `workflow` supervisor whose `llm` child uses the `hang` model, kills the process with `Stop-Process -Force`, restarts it and reads the parent, the child and the delegation before anything else is executed: parent and child `interrupted`, the delegation `outcome_unknown`, one child under the parent.
+
+## 17. Phase 7: demonstration, acceptance review and release preparation
+
+Phase 7 adds no feature and no migration. It adds the repeatable demonstration, the acceptance review below, the beginner guide [docs/testing/m6-manual-walkthrough.md](../testing/m6-manual-walkthrough.md), and the version `0.6.0` (prepared locally; not tagged, not merged, not pushed).
+
+### 17.1 The demonstration
+
+One Windows entry point: `scripts\demo\m6_demo.ps1` (it calls `scripts\demo\m6_demo.py`). It uses unique registry keys per run (a random tag), neutral names, the offline fake provider and loopback services only. It never touches `run_agentic_db`.
+
+| Part | Server | Steps | What it shows |
+| --- | --- | --- | --- |
+| A | the **standard launcher** (`python -m run_agentic serve`, memory backend, fake provider) | 01-10 | publication with exact pins; sequential; conditional (route `alpha`, route `beta`, and an invalid route `gamma` that starts no specialist); parallel; nested; terminal handoff; the pin holds after another version is published; failed executions found by correlation ID |
+| B | the **demo host** (`scripts/demo/m6_restart_host.py`, the same application on the guarded `run_agentic_test`) | 11-19 | specialist versions and parent/child execution IDs on PostgreSQL; a keyed duplicate returns the same root execution; the same key with another request is refused; an interrupted workflow suspends; the host process is killed; the saved records are read from a **new** process before anything new is submitted; the key is recognised by the new process; resume reuses the finished step (ran once); a completed run cannot be resumed again |
+| C | pytest subprocesses, after the hosts are stopped (`--require-postgres`) | 20-24 | evidence that Swagger cannot reproduce reliably, labelled **REAL-PROCESS**, **CONTROLLED-CLOCK** or **INJECTED** |
+
+Parts B and C share `run_agentic_test`: run them one at a time, and never together with the pytest suite. The conditional-route and handoff shapes need no database; recovery needs the demo host because the standard launcher has no PostgreSQL mode wired to the guarded test database.
+
+### 17.2 Acceptance review
+
+Every roadmap M6 criterion, with the test or demo step that verifies it. "Demo" is a step of 17.1; test paths are under `tests/`.
+
+| Roadmap criterion | Verified by |
+| --- | --- |
+| Supervisor-based orchestration | demo 01-02, 11-12; `api/test_delegation_api.py` (incl. `test_the_pin_holds_after_a_different_v2_is_published`); `integration/postgres/test_pg_supervisors.py` |
+| Sequential execution | demo 02; `unit/test_delegation.py`; `api/test_delegation_api.py` |
+| Parallel execution | demo 07; `unit/test_workflow_shapes.py` (`test_the_parallel_cap_is_never_exceeded`, `test_a_supervisor_can_lower_the_cap_but_not_raise_it`) |
+| Conditional execution | demo 03-06; `unit/test_workflow_shapes.py` (`test_the_router_chooses_exactly_one_branch`, `test_an_invalid_route_stops_after_the_router`) |
+| Agent handoffs | demo 09; `unit/test_workflow_shapes.py` (`test_a_handoff_output_is_the_supervisors_output`) |
+| Nested workflows | demo 08; `unit/test_workflow_shapes.py` (`test_a_nested_supervisor_makes_progress_at_a_cap_of_one`) |
+| Shared execution context | one correlation ID, one deadline, one set of tree limits and one budget across the tree: `unit/test_delegation.py` (`test_the_delegation_count_is_tree_wide`, `test_the_depth_limit_applies_at_run_time`, `test_concurrent_delegations_are_bounded`, `test_the_budget_is_shared_by_the_children`); step outputs are shared through the run's pointers (`/input`, `/steps/<id>/output`). Not included: model-visible shared memory (M7) |
+| State management | run states `running`, `suspended`, `blocked`, `completed`, `failed`, `expired`: `contract/run_contract.py` (memory and PostgreSQL), demo 15, 18-19 |
+| Checkpointing and resume | demo 15-19; `api/test_runs_resume_api.py`; `integration/postgres/test_pg_runs_resume.py` (`test_a_run_resumes_in_another_process_and_the_finished_step_is_not_repeated`, `test_simultaneous_resumes_across_two_processes_let_one_owner_continue`, `test_injected_a_lost_step_output_blocks_the_run_and_the_step_is_not_run_again`) |
+| Timeout policies | each execution has its own deadline: `unit/test_resume_recovery.py` (`test_each_execution_has_its_own_deadline_and_the_run_keeps_its_allowances`, `test_a_tighter_execution_timeout_applies_to_the_resume`), `unit/test_workflow_shapes.py` (`test_the_childs_slice_ends_before_the_root_deadline`), `api/test_delegation_api.py` (`test_the_parent_deadline_bounds_the_child`), demo 15 (504 `AGENT_TIMEOUT`) |
+| Retry policies, and who owns them | model attempts: the gateway only (ADR-0016, ADR-0017); delegations: the orchestrator only, and only when the delegate's handler provably never started: `unit/test_delegation_retries_and_compensation.py` (`test_a_handler_that_ran_is_never_retried_even_for_a_storage_error`, `test_a_definitive_handler_failure_is_never_retried`, `test_a_retry_counts_against_the_delegation_limit`); tool calls are not retried: `integration/postgres/test_pg_delegation_retries.py` (`test_a_lost_response_is_one_receipt_and_zero_retries_and_compensation_is_recorded`), demo 20 |
+| Limits and budgets | `unit/test_delegation.py` (tree-wide count, depth, concurrency, shared budget, `test_each_attempt_of_the_run_is_counted_once`); `unit/test_resume_recovery.py` (`test_a_resume_cannot_spend_what_an_earlier_owner_already_holds`); `api/test_runs_resume_api.py` (`test_a_resume_keeps_the_reservations_and_the_stricter_budget`); demo 23 |
+| Failure recovery | reconciliation of interrupted trees (`integration/postgres/test_pg_delegation_restart.py`, real process kills), blocked runs (`api/test_runs_resume_api.py::test_a_blocked_run_cannot_be_resumed_and_names_the_step`), demo 15-19, 20 |
+| Idempotency | request deduplication: demo 13-14, 17; `api/test_runs_resume_api.py` (`test_a_repeated_key_returns_the_original_execution_and_runs_nothing`, `test_the_same_key_with_another_request_conflicts_and_discloses_nothing`); `integration/postgres/test_pg_runs_resume.py::test_simultaneous_requests_with_one_key_to_two_hosts_run_the_workflow_once`, demo 21; completed-step reuse: demo 18, `test_two_simultaneous_resumes_run_the_remaining_step_once` |
+| Compensation and reconciliation | `unit/test_delegation_retries_and_compensation.py`; across a resume: `unit/test_resume_recovery.py::test_a_failure_after_a_resume_undoes_the_steps_an_earlier_owner_completed` and `integration/postgres/test_pg_runs_resume.py::test_a_failure_after_a_resume_in_a_new_process_undoes_the_step_the_first_process_finished` (demo 22); `test_a_host_killed_during_a_compensation_is_never_compensated_again` |
+| Checkpoints (contents, bounds, deletion) | `contract/run_contract.py`; `integration/postgres/test_pg_runs_resume.py::test_injected_an_expired_run_is_cleaned_up_and_cannot_be_resumed`; payloads never in history, logs, errors or traces (`api/test_runs_resume_api.py`) |
+| Deterministic workflows separate from LLM decisions | the `workflow` runtime makes no model call; the only model-driven decision is a router specialist whose output is schema-checked before anything is dispatched: demo 03-05 |
+| "Idempotency keys prevent duplicate side effects" | met as defined in section 11: request deduplication and completed-step reuse. External side-effect deduplication is not included; a fresh submission can repeat a side effect, and an uncertain external write blocks the resume (demo 20) |
+| LangGraph evaluated, adopted only if justified | ADR-0020: evaluated, not adopted |
+
+### 17.3 Verified scope
+
+- **Declarative `workflow` supervisors can be resumed.** A Python supervisor can delegate but is not resumable (`test_a_python_supervisor_is_outside_resumable_scope`).
+- **Retention gates only the resume claim.** A run is resumable until its fixed retention expires; there is no cumulative run-time allowance, and suspended time does not count. A resume claimed before expiry may finish after it (`test_a_resume_claimed_just_before_expiry_may_finish_after_it`).
+- **Each execution has its own timeout.** The original run and each resume get a fresh deadline; the delegation count, tree limits and budget reservations carry over.
+- A nested supervisor is one opaque step to a resume; a step that started and has no confirmed outcome blocks the run and is never replayed.
+
+### 17.4 Evidence labels
+
+REAL-PROCESS: separate server processes are started and killed (demo 16, 20-22). CONTROLLED-CLOCK: a test clock moves time (demo 23). INJECTED: a test makes a write fail or an expiry happen at a precise point, because Swagger cannot (demo 24). The labels appear in the demo output and in the test names.
+
+### 17.5 Final evidence (version 0.6.0, local)
+
+- Version: installed metadata, `run_agentic.__version__`, `/api/v1/health` and the OpenAPI document all report `0.6.0`, in the development environment and in a clean base install (`uv sync --frozen --no-dev`, serving on loopback).
+- Demonstration `scripts\demo\m6_demo.ps1`: exit code 0, steps 01-24 passed (about 2.5 minutes); final database revision `0006` on `run_agentic_test`.
+- Guide: the PowerShell blocks of part A of `docs/testing/m6-manual-walkthrough.md` were extracted and run against the standard launcher; every expected status (200, and 500 `AGENT_OUTPUT_INVALID` for the invalid route) and the correlation-ID lookup matched.
+- Full regression, all extras: `pytest --require-postgres --cov --cov-branch -rs -q`, **pytest exit code 0, 2848 passed, 5 skipped, 0 failed, 24 min 48 s, coverage 96.76 % (branch coverage on, required 90 %)**. Skips: two in-memory-only isolation cases in the prompt and tool repository contracts, and three live-provider tests (OpenAI, Anthropic, Bedrock) that need `--run-live`. Final database revision after the suite: `0006`.
+- Static checks: repo-wide `ruff check .` and `ruff format --check .` clean (337 files); `uv lock --check` resolves 79 packages; `uv pip check` reports compatible packages.
+- One earlier full run failed once (1 failed, 2847 passed) on `test_a_run_resumes_in_another_process_and_the_finished_step_is_not_repeated`: the resume's own 1.5 s deadline also paid for the cold start of the second process and returned `TOOL_TIMEOUT`. It was a test-margin flake (the product behaviour, a fresh deadline per execution, is as designed); the test now suspends with a 4 s supervisor deadline, and it passed six consecutive isolated runs and the final full run above.
+
+### 17.6 Remaining limitations and separate follow-ups
+
+- **Live-provider acceptance** (M4) is not done and needs billing approval. M6 runs offline with the fake provider; the budget is verified through durable reservations, not with a priced live provider.
+- **`run_agentic_db` is not migrated** (still at its earlier revision). Migrating it needs a backup as the owner role and an explicit command.
+- Resume is for declarative workflows; a nested supervisor is a single step; Python supervisors are not resumable.
+- Idempotency and checkpoint retention are checked on use and cleaned at startup and with `reconcile-executions`, not by a scheduler.
+- Loopback services only; no authentication, roles or tenants (M8); no model-driven delegation.

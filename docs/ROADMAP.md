@@ -1,6 +1,6 @@
 # RUN Agentic Solution — Master Roadmap
 
-Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M6 Phase 6. **v0.5.0 is released** (tag `v0.5.0` at `034bc04`, merged to `main`); M4 **live-provider acceptance is pending** and the development database `run_agentic_db` has not been migrated (operator follow-ups, see M3 and M4).
+Status legend: ✅ implemented and verified · 🟨 in progress · ⬜ planned. Nothing is marked ✅ unless it is implemented and verified by tests or an executed check. Last updated at M6 Phase 7 (version 0.6.0 prepared locally). **v0.5.0 is released** (tag `v0.5.0` at `034bc04`, merged to `main`); M4 **live-provider acceptance is pending** and the development database `run_agentic_db` has not been migrated (operator follow-ups, see M3 and M4).
 
 Repositories: **core** = `run-agentic-core` (framework, APIs, runtime, SDK) · **studio** = `run-agentic-studio` (Angular UI) · **agents** = `run-agentic-agents` (sample and business agents). The core never depends on `agents`; client-specific code stays out of the core.
 
@@ -107,24 +107,24 @@ Scope note: the `supervisor` and `specialist` roles were rejected in M2. Since M
 ## M6 — Orchestration (core)
 **Acceptance:** workflows combining sequential, parallel and conditional steps, handoffs and nested workflows run under shared context with timeouts and retries; interrupted runs resume from checkpoints; idempotency keys prevent duplicate side effects. LangGraph is evaluated at the start of this milestone (ADR) and adopted only if justified.
 
-**Specification:** [006-orchestration.md](specifications/006-orchestration.md) · ADR-0020 (LangGraph evaluated, not adopted), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, checkpoints and duplicate protection). **Branch:** `feature/m6-orchestration` from `v0.5.0`. **Progress:** Phase 0 (design, offline spike) accepted. Phase 1 (roles, delegate pins, `workflow` declaration and publication checks) is implemented and verified in memory and on the test database, without a migration. Phase 2 (sequential delegation, `request.agents`, operator disablement, limits, shared budget, parent/child history) is implemented and verified **in memory mode only**; a memory-mode history is lost on restart (PostgreSQL mode: Phase 4). Phase 3 (conditional steps, bounded parallel groups, terminal handoff, nested supervisors, tree-wide concurrency, lower supervisor limits, offline conditional routing) is implemented and verified **in memory mode only**. Phase 4 (revision `0004`, `agent_delegations`, supervisors on PostgreSQL, parent/child lookup, tree reconciliation, concurrency and real-process crash tests) is implemented and verified on `run_agentic_test`, left at `0004`; and committed locally. Phase 5 (revision `0005`, opt-in delegation retries only on positive evidence that the handler never started, `on_error` and declared compensation, linked attempt and compensation records) is implemented and verified in memory and on `run_agentic_test`, and committed locally. Phase 6 (revision `0006`: runs, checkpoints, request-key idempotency via `Idempotency-Key`, durable budget reservations, `POST /api/v1/executions/{id}/resume` for declarative workflows) is implemented and verified in memory and on `run_agentic_test` (left at `0006`, including real host-process kills and concurrent processes); it is not committed yet and `run_agentic_db` is not migrated. Phase 7 (demo, acceptance review, version) is not started. Nothing below is complete.
+**Specification:** [006-orchestration.md](specifications/006-orchestration.md) · ADR-0020 (LangGraph evaluated, not adopted), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, checkpoints and duplicate protection). **Branch:** `feature/m6-orchestration` from `v0.5.0`. **Status:** ✅ verified (version `0.6.0` prepared locally; tag, merge and push are the owner's decision). **Progress:** Phase 0 (design, offline spike) accepted. Phase 1 (roles, delegate pins, `workflow` declaration and publication checks) is implemented and verified in memory and on the test database, without a migration. Phase 2 (sequential delegation, `request.agents`, operator disablement, limits, shared budget, parent/child history) is implemented and verified **in memory mode only**; a memory-mode history is lost on restart (PostgreSQL mode: Phase 4). Phase 3 (conditional steps, bounded parallel groups, terminal handoff, nested supervisors, tree-wide concurrency, lower supervisor limits, offline conditional routing) is implemented and verified **in memory mode only**. Phase 4 (revision `0004`, `agent_delegations`, supervisors on PostgreSQL, parent/child lookup, tree reconciliation, concurrency and real-process crash tests) is implemented and verified on `run_agentic_test`, left at `0004`; and committed locally. Phase 5 (revision `0005`, opt-in delegation retries only on positive evidence that the handler never started, `on_error` and declared compensation, linked attempt and compensation records) is implemented and verified in memory and on `run_agentic_test`, and committed locally. Phase 6 (revision `0006`: runs, checkpoints, request-key idempotency via `Idempotency-Key`, durable budget reservations, `POST /api/v1/executions/{id}/resume` for declarative workflows) is implemented and verified in memory and on `run_agentic_test` (left at `0006`, including real host-process kills and concurrent processes); and committed locally. Phase 7 (end-to-end demonstration `scripts\demo\m6_demo.ps1`, acceptance review, beginner guide, version `0.6.0`) is implemented and verified; the acceptance review, which maps every criterion below to a named test or demo step, is [specification 006, section 17](specifications/006-orchestration.md). Version `0.6.0` is prepared locally and is **not tagged, merged or pushed**. `run_agentic_db` is not migrated and live-provider acceptance is pending (separate follow-ups).
 
 The acceptance phrase "idempotency keys prevent duplicate side effects" is met in M6 by two separate mechanisms, *request deduplication* (a repeated request starts nothing) and *completed-step reuse* (a resume does not repeat a successful step). Neither is *external side-effect deduplication*, which only a target can provide and which M6 does not include; a fresh submission can repeat a side effect (specification 006, section 11).
 
-- 🟨 Supervisor-based orchestration (memory mode)
-- 🟨 Sequential execution (memory mode)
-- 🟨 Parallel execution (memory mode)
-- 🟨 Conditional execution (memory mode)
-- 🟨 Agent handoffs (memory mode)
-- 🟨 Nested workflows (memory mode)
-- ⬜ Shared execution context (extends `ExecutionContext`: parent/child, shared state)
-- ⬜ State management
-- ⬜ Checkpointing and resume
-- 🟨 Timeout and retry policies (deadlines and time slices; no delegation retries yet)
-- ⬜ Failure recovery
-- ⬜ Idempotency
-- ⬜ Compensation and reconciliation
-- ⬜ Separation of deterministic workflows from LLM-driven decisions
+- ✅ Supervisor-based orchestration (memory and PostgreSQL)
+- ✅ Sequential execution
+- ✅ Parallel execution (bounded, tree-wide cap)
+- ✅ Conditional execution (an invalid route starts no downstream specialist)
+- ✅ Agent handoffs (terminal handoff)
+- ✅ Nested workflows (a nested supervisor is one opaque step to a resume)
+- ✅ Shared execution context (one correlation ID, deadline, tree limits and budget across the tree; no model-visible shared memory, M7)
+- ✅ State management (run states and fencing; declarative workflows)
+- ✅ Checkpointing and resume (declarative workflows only; Python supervisors delegate but are not resumable; retention gates the resume claim)
+- ✅ Timeout and retry policies (each execution has its own timeout; retries have one owner each: the gateway for model attempts, the orchestrator only before a handler provably started; tool calls are not retried)
+- ✅ Failure recovery (reconciliation, blocked runs, resume)
+- ✅ Idempotency (request deduplication and completed-step reuse; not external side-effect deduplication)
+- ✅ Compensation and reconciliation (including across a resume)
+- ✅ Separation of deterministic workflows from LLM-driven decisions
 
 ## M7 — Knowledge and Memory (core)
 **Acceptance:** documents can be ingested, embedded and searched; retrieval is authorization-filtered; agents can use conversation and execution memory; RAG answers cite sources in tests.
