@@ -1,6 +1,6 @@
 # Specification 006 - Orchestration (M6)
 
-Status: **Phases 1 and 2 implemented (sections 15.1 and 15.2): supervisors run sequential delegation in memory mode; PostgreSQL mode still refuses to execute them. Everything else is design.** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). API shapes, settings and error codes of later phases are **provisional**. Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
+Status: **Phases 1 to 3 implemented (sections 15.1 to 15.3): supervisors run sequential, conditional and parallel delegation, nested supervisors and a terminal handoff in memory mode; PostgreSQL mode still refuses to execute them. Everything else is design.** Branch `feature/m6-orchestration`, created from the released tag `v0.5.0` (`034bc04`). API shapes, settings and error codes of later phases are **provisional**. Decisions: ADR-0020 (orchestration engine), ADR-0021 (delegation contract), ADR-0022 (recovery, retries, idempotency and checkpoints).
 
 ## 1. Goal and roadmap acceptance
 
@@ -92,15 +92,19 @@ Child input is validated against the child's schema before the child is created;
 - **Handoff** is a terminal delegation: its output becomes the supervisor's output, must satisfy the supervisor's output schema, and `output` is not used on that path.
 - **Nesting:** a delegate may itself be a supervisor.
 - **State** is the read-only document `{input, steps}`. There is no shared mutable state.
-- **What is accepted today (Phases 1 and 2):** `steps` of `{id, delegate, input}` (1 to 16) and `output`, both mappings of field name to pointer. `when`, `parallel`, `handoff`, `first_of` and `compensate` are rejected as unsupported until the phase that executes them.
+- **What is accepted today (Phases 1 to 3):** `steps` (1 to 16 in all, branches included), each a delegation `{id, delegate, input, when?}`, a group `{parallel: [2 to 16 delegations]}` or a terminal `{id, handoff, input}`; `output`, a mapping of field name to a pointer or to `{first_of: [1 to 8 pointers]}`; and `limits?`. `compensate` is rejected as unsupported until Phase 5.
+- **Conditions (Phase 3):** `when` is exactly one of `{equals: [pointer, literal]}`, `{not_equals: [pointer, literal]}` or `{exists: pointer}`. A literal is a string (at most 128 characters), a number, a boolean or null, and a number never equals a boolean. A pointer that leads nowhere makes `equals` and `exists` false and `not_equals` true. Conditions read the input and earlier steps only.
+- **`first_of`:** the value of the first listed pointer that exists. A skipped step has no output, so this is how an output joins alternative branches. When none exists the supervisor's output is invalid (`AGENT_OUTPUT_INVALID`).
+- **Handoff placement (checked when the draft is stored and at publication):** the last top-level step; not conditional; not inside a group; its delegate is pinned and an eligible pin (published, not archived, specialist or supervisor, as every pin); and the workflow has no `output`. Its delegate's output schema must equal the supervisor's (`handoff_schema`), because showing that one JSON Schema implies another is not decidable in general; the output is validated again against the supervisor's schema when it runs, and against the delegate's own schema.
+- **Limits (Phase 3):** `limits: {max_depth, max_delegations, max_parallel (whole numbers 1 to 64), max_cost_usd (positive)}`. They can only lower the operator's caps; a larger value has no effect. The limits of the **root** supervisor of a run apply to its whole tree; the limits of a nested supervisor apply when that agent is executed as a root. Python supervisors have no `limits` field.
 - **Missing values:** a step input whose pointer leads nowhere refuses the delegation (`DELEGATE_INPUT_INVALID`, type `missing`); RUN never dispatches an input other than the declared one. A missing `output` source is `AGENT_OUTPUT_INVALID`.
 - **Errors:** a child's error is the supervisor's error, with the same code and status. A child that exceeds its time slice therefore ends the supervisor as `timed_out`.
 
 ### 4.1 Parallel steps and merge rules
 
-A `parallel` group holds delegations. Their inputs may read only `/input` and steps completed **before** the group. Each branch writes only `/steps/<its id>/output`, so the merge is a union with no conflicts, in declaration order regardless of finishing order. At most `max_parallel_branches` run at once.
+A `parallel` group holds delegations. Their inputs may read only `/input` and steps completed **before** the group; a pointer to a sibling is refused at publication (`unknown_step`). Each branch writes only `/steps/<its id>/output`. Step IDs are unique across the whole workflow, groups included (`duplicate` at the draft), so two branches can never write the same place: **a conflicting mapping cannot be published**, and the merge is a union, in declaration order regardless of finishing order. At most the run's parallel limit of branches run at once, and the limit counts working delegates across the whole tree (section 10). A branch whose condition is false is skipped.
 
-When a branch fails, **no new branch is launched**. Started branches are not cancelled for that reason, because cancelling one would create an unknown outcome; they are **bounded by the execution's shared deadline**, at which point they are cancelled and recorded as such. The group then fails with the first failure in declaration order, and the run is `failed`. A handler that blocks the event loop cannot be interrupted (ADR-0010).
+When a branch fails, **no new branch is launched**. Started branches are not cancelled for that reason, because cancelling one would create an unknown outcome; they are **bounded by the execution's shared deadline**. As built, each child's own time slice ends 0.25 s before that deadline, so a branch still running then ends as `timed_out` (child, delegation and attempt), not `cancelled`; `cancelled` is recorded only when the run itself is cancelled (the server task is cancelled), which cancels every started branch. The group then fails with the first failure in declaration order, and the run is `failed`. A handler that blocks the event loop cannot be interrupted (ADR-0010).
 
 ### 4.2 Compensation
 
@@ -200,8 +204,8 @@ In M6 `blocked` is final: RUN offers no way to declare that a write did or did n
 - A child starts only if the parent has at least 0.1 s left after a 0.25 s reserve (fixed values, not settings); otherwise the delegation is refused with `AGENT_TIMEOUT`.
 - The delegation count covers every child in the tree. The concurrency limit applies to each supervisor execution separately, not to the tree.
 - The run budget (`RUN_AGENTIC_ORCHESTRATION_MAX_COST_PER_RUN_USD`) is enforced where cost arises, on each model attempt of the tree, not when a delegation is made. It is held in process memory. A refused attempt is `not_dispatched` in the child, and the delegation is `failed`.
-- Limits come from the operator only. Lower limits set by a supervisor are **not implemented**: the configuration has no field for them yet.
-- A nested supervisor already runs, because it is an ordinary delegate; Phase 3 still owns the other execution shapes.
+- Limits come from the operator, lowered by a `workflow` supervisor's `limits` (Phase 3).
+- A nested supervisor runs because it is an ordinary delegate (Phase 3 adds tests for depth, count and concurrency across the tree).
 - **A client that disconnects does not cancel a run.** It continues to its deadline, as every execution did before M6. A run is cancelled when the server task running it is cancelled, and its running child with it.
 
 ## 11. Three kinds of duplicate protection
@@ -282,6 +286,13 @@ The operator opens `GET /api/v1/executions/E1` (provisional fields):
 
 **Contrast: the kill happens after step 2 and before `record` started.** Reconciliation leaves the run `suspended` (a created but unstarted C2 is closed as `not_dispatched`). A and B resume together: A wins the claim, creates **E2**, reuses `lookup`, runs `record` once and `summarise` once. B gets 409 `RESUME_IN_PROGRESS` with `X-Execution-ID: E2`. A later request gets `RUN_ALREADY_COMPLETED`.
 
+**As built (Phase 3, memory mode):**
+
+- **Places for working delegates.** The run has `max_parallel` places, shared by the whole tree. A delegate that is not a supervisor takes one before its child is created and returns it when the child's task ends; a delegate waits for a place for at most the time a child could still use (remaining time minus the 0.25 s reserve and the 0.1 s minimum slice) and is then refused with `AGENT_TIMEOUT`, creating no child. A supervisor waiting for its own children holds no place, so nested supervisors make progress even when the cap is one. A group never starts more branches than the cap, and a Python supervisor that calls more delegates at once than the cap is refused for the excess (`DELEGATION_LIMIT_EXCEEDED`, Phase 2).
+- **Deadline.** Branches share the remaining time; it is not divided. A child's slice is `min(its own timeout, parent remaining - 0.25 s)`. A child with a shorter timeout of its own ends the group's wait for it earlier; a child without one ends 0.25 s before the supervisor's deadline. Both fail the supervisor with the child's code (`AGENT_TIMEOUT`, so the supervisor is `timed_out`).
+- **Budget.** Every model attempt of the tree reserves its worst case against the one run budget with no `await` between the check and the reservation, so two siblings cannot both spend the same remainder; the loser is `not_dispatched` (`LLM_BUDGET_EXCEEDED`). The gateway owns the attempts and their retries.
+- **Disconnect is not cancellation.** An HTTP client that disconnects does not cancel the run (shown with `curl --max-time`); a cancelled server task cancels the run, its started branches and its children.
+
 ## 13. API and settings (provisional)
 
 - Execution responses gain `parent {execution_id, sequence, depth}`, `delegations[]` and `run {run_id, state, resumed_from}`; all additive and `null` for standalone runs. `GET /api/v1/executions` gains `parent_execution_id`.
@@ -348,6 +359,21 @@ OpenAPI changes against v0.5.0, all schemas, no operation: new `DelegatePinModel
 **Remaining limit and timeout behaviour after Phase 2:** limits come from the operator only; concurrency is counted per supervisor execution, not per tree; a child's timeout ends the parent as `timed_out`; a client disconnect does not cancel a run. Phase 3 addresses the first two.
 
 API changes against v0.5.0, additive: optional `delegations` on `AgentExecuteResponse`; optional `parent` and `delegations` on `ExecutionResponse`; new schemas `DelegationResponse`, `DelegationOutcome` and `ParentResponse`; optional query parameter `parent_execution_id` on `GET /api/v1/executions` (the only operation change); plus the Phase 1 changes of 15.1.
+
+### 15.3 Phase 3 acceptance criteria
+
+1. Conditional steps: a false condition creates no delegation and no child; `first_of` joins alternative branches; an invalid router value fails the router child, and nothing after it is dispatched.
+2. Parallel groups run at most the cap at once, across the whole tree; outputs and delegation records follow declaration order, whatever finished first; branches read only what completed before the group.
+3. After a branch fails no new branch starts; started branches settle within the deadline; the group fails with the first failure in declaration order.
+4. A terminal handoff makes the delegate's output the supervisor's output, with its delegate pinned, last and schema-identical.
+5. A `workflow` supervisor can lower the depth, count, concurrency and cost limits, never raise them.
+6. Nested supervisors make progress at a cap of one; two siblings cannot both spend the same remaining budget; the gateway still owns every model attempt.
+7. Task cancellation cancels every started branch; an HTTP disconnect does not.
+8. PostgreSQL mode still refuses supervisors; no migration, no new dependency, `0003`; API contracts unchanged except the runtime descriptor of `workflow`.
+
+Evidence: `tests/unit/test_workflow_shapes.py`, `tests/api/test_workflow_shapes_api.py`, `tests/unit/domain/test_orchestration_domain.py`, and the walkthrough of section 16.3 run against the launcher (see the Phase 3 report for the verified counts). The mutation checks used while writing the tests: removing the tree-wide places fails the whole-tree cap test; making supervisors take a place fails the cap-of-one test.
+
+**Not done in Phase 3:** a durable tree (PostgreSQL, Phase 4); delegation retries and compensation (Phase 5); checkpoint, resume and request deduplication (Phase 6); lower limits for Python supervisors; limits of a nested supervisor applied inside a larger tree.
 
 ## 16. Walkthrough
 
@@ -661,3 +687,7 @@ Remove-Item Env:RUN_AGENTIC_REPOSITORY_BACKEND, Env:RUN_AGENTIC_LLM_PROVIDERS, E
 ```
 
 An unpinned delegate from a Python supervisor and a cancelled request cannot be shown with the plain launcher, which registers no handlers. They are covered by `tests/api/test_delegation_api.py`.
+
+### 16.3 Phase 3: routing, parallel branches, handoff (memory mode)
+
+The complete step-by-step guide, with every request body, is [docs/testing/m6-phase3-routing-walkthrough.md](../testing/m6-phase3-routing-walkthrough.md). Summary of what it shows against the plain launcher: an offline router specialist (a `mock` agent whose output schema is the enum `alpha`/`beta`) and a supervisor that maps each value to an explicitly pinned branch; the child histories of both choices (router + one branch each); an invalid value (`gamma`: router child `failed`, no branch child, 500 `AGENT_OUTPUT_INVALID`); a parallel fan-out; a handoff; a fail-fast group (lowered `max_parallel` of 1: one child, 504 `AGENT_TIMEOUT`, the second branch never created); and the two publication refusals (`handoff_schema`, `unknown_step`).

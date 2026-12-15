@@ -458,7 +458,7 @@ def test_runtime_discovery(api: TestClient) -> None:
     data = api.get(f"{BASE}/runtimes").json()
     by_type = {item["type"]: item for item in data["items"]}
     assert set(by_type) == {"mock", "python", "llm", "workflow"}
-    assert by_type["workflow"]["runtime_config_schema"]["required"] == ["steps", "output"]
+    assert by_type["workflow"]["runtime_config_schema"]["required"] == ["steps"]
     assert "echo" in by_type["python"]["details"]["handlers"]
     assert by_type["python"]["runtime_config_schema"]["required"] == ["handler"]
     assert data["supported_roles"] == ["specialist", "standalone", "supervisor"]

@@ -1,11 +1,23 @@
 """Agents, handlers and request bodies for delegation tests (M6 Phase 2; offline)."""
 
 import asyncio
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
+from uuid import UUID
 
+from support.executions import make_record
+
+from run_agentic.api.container import Container
+from run_agentic.application.agent_registry import AgentConfigInput, RegisterAgentCommand
 from run_agentic.application.python_handlers import HandlerRequest, HandlerResult
 from run_agentic.core.config import Settings
+from run_agentic.domain.agent_registry import AgentRef, AgentRole
+from run_agentic.domain.delegation import DelegationRecord
 from run_agentic.domain.errors import RunAgenticError
+from run_agentic.domain.executions import ExecutionQuery, ExecutionRecord
+from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
+from run_agentic.main import create_app
 
 AGENTS = "/api/v1/agents"
 EXECUTIONS = "/api/v1/executions"
@@ -26,6 +38,19 @@ class Handlers:
         self.started = asyncio.Event()
         self.kept: list[HandlerRequest] = []
         self.spawned: list[asyncio.Task[Any]] = []
+        self.gates: dict[str, asyncio.Event] = {}
+        self.entered: dict[str, asyncio.Event] = {}
+        self.arrivals: asyncio.Queue[str] = asyncio.Queue()
+        self.active = 0
+        self.peak = 0
+
+    def gate(self, key: str) -> asyncio.Event:
+        """The event the ``gated`` handler of agent ``key`` waits for."""
+        return self.gates.setdefault(key, asyncio.Event())
+
+    def entry(self, key: str) -> asyncio.Event:
+        """Set when the ``gated`` handler of agent ``key`` has started."""
+        return self.entered.setdefault(key, asyncio.Event())
 
     def registry(self) -> dict[str, Any]:
         return {
@@ -34,7 +59,27 @@ class Handlers:
             "relay": self.relay,
             "tolerant": self.tolerant,
             "detach": self.detach,
+            "gated": self.gated,
+            "boom": self.boom,
         }
+
+    async def gated(self, request: HandlerRequest) -> HandlerResult:
+        """Counts concurrent runs, then waits for its gate. Deterministic: no sleeping."""
+        self.calls.append((request.agent_key, request.version))
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        self.entry(request.agent_key).set()
+        self.arrivals.put_nowait(request.agent_key)
+        try:
+            await self.gate(request.agent_key).wait()
+        finally:
+            self.active -= 1
+        return HandlerResult({"version": request.version, "echo": request.input})
+
+    async def boom(self, request: HandlerRequest) -> HandlerResult:
+        self.calls.append((request.agent_key, request.version))
+        msg = "the handler failed"
+        raise RuntimeError(msg)
 
     async def echo(self, request: HandlerRequest) -> HandlerResult:
         self.calls.append((request.agent_key, request.version))
@@ -144,3 +189,68 @@ def published(api: Any, payload: dict[str, Any]) -> str:
     done = api.post(f"{AGENTS}/{agent_id}/versions/1/publish", json={"expected_revision": 1})
     assert done.status_code == 200, done.text
     return agent_id
+
+
+class World:
+    def __init__(self, handlers: Handlers, **app_arguments: Any) -> None:
+        self.handlers = handlers
+        overrides = app_arguments.pop("overrides", {})
+        app = create_app(
+            settings(**overrides), python_handlers=handlers.registry(), **app_arguments
+        )
+        self.container: Container = app.state.container
+        history = self.container.persistence.history
+        assert isinstance(history, InMemoryExecutionHistory)
+        self.history = history
+
+    async def publish(self, payload: dict[str, Any], *, checked: bool = True) -> UUID:
+        config = payload["config"]
+        command = RegisterAgentCommand(
+            payload["key"],
+            payload["runtime_type"],
+            AgentRole(payload["role"]),
+            AgentConfigInput(
+                display_name=config["display_name"],
+                description="",
+                input_schema=config["input_schema"],
+                output_schema=config["output_schema"],
+                runtime_config=config["runtime_config"],
+                timeout_seconds=config.get("execution", {}).get("timeout_seconds"),
+                delegates=tuple(AgentRef(**pin) for pin in config.get("delegates", [])),
+            ),
+        )
+        agent_id = (await self.container.registry.register(command)).agent.agent_id
+        if checked:
+            await self.container.registry.publish(agent_id, 1, expected_revision=1)
+        else:  # stored data that publication would have refused
+            await self.container.repository.publish_version(
+                agent_id, 1, expected_revision=1, now=make_record().started_at
+            )
+        return agent_id
+
+    def limit(self, **changes: Any) -> None:
+        executor = self.container.executor
+        executor._delegation_policy = replace(executor._delegation_policy, **changes)
+
+    async def run(self, agent_id: UUID, data: Mapping[str, object] | None = None) -> Any:
+        return await self.container.executor.execute(
+            agent_id, None, data or {}, correlation_id="delegation-0001"
+        )
+
+    async def records(self) -> list[ExecutionRecord]:
+        return list((await self.history.list(ExecutionQuery(limit=100))).items)
+
+    async def root(self, agent_id: UUID) -> ExecutionRecord:
+        (found,) = [r for r in await self.records() if r.agent_id == agent_id]
+        return found
+
+    async def delegations(self, agent_id: UUID) -> tuple[DelegationRecord, ...]:
+        return await self.history.list_delegations((await self.root(agent_id)).execution_id)
+
+
+def calls(*targets: str, **arguments: Any) -> dict[str, Any]:
+    return {"targets": list(targets), "arguments": arguments}
+
+
+def leaf(key: str = "lookup", handler: str = "echo") -> dict[str, Any]:
+    return body(key, "specialist", "python", handler=handler)

@@ -112,11 +112,11 @@ The execute response and `GET /api/v1/executions/{id}` report `tool_calls`: `seq
 
 A refusal the handler does not catch fails the execution: 403 `TOOL_NOT_PERMITTED` or `TOOL_APPROVAL_REQUIRED`, 409 `TOOL_KIND_DISABLED`, 422 `TOOL_INPUT_INVALID` or `TOOL_LIMIT_EXCEEDED`, 502 `TOOL_OUTPUT_INVALID` or `TOOL_OUTCOME_UNKNOWN`, 503 `TOOL_UNAVAILABLE`, 504 `TOOL_TIMEOUT`. The error body carries `correlation_id` but no execution ID: find the run with `GET /api/v1/executions?agent_id=…&status=failed` and match `correlation_id`.
 
-## Supervisors (M6 Phases 1 and 2)
+## Supervisors (M6 Phases 1 to 3)
 
-`role` is `standalone` (default), `specialist` or `supervisor`. A supervisor uses the `workflow` or `python` runtime and needs `config.delegates: [{"key", "version"}]` (exact versions, one per key, at most 16). `workflow` is only for supervisors; its `runtime_config` is `{"steps": [{"id", "delegate", "input"}], "output"}`, where mappings are field name to pointer (`/input/...` or `/steps/<earlier step>/output/...`). Conditions, parallel groups and handoff are rejected until they are implemented.
+`role` is `standalone` (default), `specialist` or `supervisor`. A supervisor uses the `workflow` or `python` runtime and needs `config.delegates: [{"key", "version"}]` (exact versions, one per key, at most 16). `workflow` is only for supervisors; its `runtime_config` is `{"steps": [...], "output", "limits"?}`. A step is `{"id", "delegate", "input", "when"?}`, a parallel group `{"parallel": [step, ...]}` (2 to 16 branches) or a terminal `{"id", "handoff", "input"}`. Mappings are field name to pointer (`/input/...` or `/steps/<earlier step>/output/...`). `when` is one of `{"equals": [pointer, literal]}`, `{"not_equals": [pointer, literal]}` or `{"exists": pointer}`. An `output` field may be `{"first_of": [pointer, ...]}`, the first pointer that exists (a skipped step has no output). A workflow that ends with a handoff has no `output`; the delegate's output is the supervisor's output. `limits` lowers the operator's caps for the run.
 
-A draft checks shape and the role rules. Publication (422 `INVALID_AGENT_CONFIGURATION`) requires each pin to be a published version of a non-archived specialist or supervisor (`delegates.<n>.…`: `not_found`, `not_published`, `archived`, `wrong_role`, `self_reference`, `depth_exceeded`) and each step to use a pinned key and earlier outputs (`runtime_config.steps.<n>.…`: `not_pinned`, `unknown_step`). Depth is limited by `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (default 3).
+A draft checks shape and the role rules. Publication (422 `INVALID_AGENT_CONFIGURATION`) requires each pin to be a published version of a non-archived specialist or supervisor (`delegates.<n>.…`: `not_found`, `not_published`, `archived`, `wrong_role`, `self_reference`, `depth_exceeded`) and each step to use a pinned key and earlier outputs (`runtime_config.steps.<n>.…`: `not_pinned`, `unknown_step`; a branch of a parallel group cannot read a sibling). A handoff must be last, unconditional, outside a group and pinned, and its delegate's output schema must equal the supervisor's (`handoff_schema`). Depth is limited by `RUN_AGENTIC_ORCHESTRATION_MAX_DEPTH` (default 3).
 
 Specialists execute like standalone agents. A configuration without delegates is stored as before; with delegates its `config_schema_version` is 3.
 
@@ -128,7 +128,10 @@ Specialists execute like standalone agents. A configuration without delegates is
 - Errors: 409 `AGENT_DISABLED`, `DELEGATE_NOT_EXECUTABLE`, `DELEGATE_DISABLED`; 403 `DELEGATE_NOT_PERMITTED`; 422 `DELEGATE_INPUT_INVALID`, `DELEGATION_LIMIT_EXCEEDED`.
 - Settings: `RUN_AGENTIC_DISABLED_AGENTS` (every execution of those keys, direct or delegated), `RUN_AGENTIC_ORCHESTRATION_MAX_DELEGATIONS`, `_MAX_PARALLEL_BRANCHES`, `_MAX_COST_PER_RUN_USD`.
 
-A walkthrough with request bodies is in specification 006, section 16.2.
+- **Parallel groups:** at most the effective parallel limit of branches run at once, and the limit counts working delegates across the whole supervisor tree. After a failure no new branch starts; branches already started settle (each is bounded by its time slice, which ends before the run's deadline), and the run fails with the first failure in declaration order. Outputs merge in declaration order.
+- **Conditional routing:** a skipped step creates no delegation and no child. An invalid answer from a router fails the router child (500 `AGENT_OUTPUT_INVALID`) and nothing after it is dispatched.
+
+Walkthroughs with request bodies: specification 006, sections 16.2 and 16.3, and [docs/testing/m6-phase3-routing-walkthrough.md](../testing/m6-phase3-routing-walkthrough.md).
 
 ## Trying it
 

@@ -15,6 +15,7 @@ from run_agentic.domain.agent_registry import (
     ResolvedAgentVersion,
 )
 from run_agentic.domain.errors import ErrorIssue
+from run_agentic.domain.json_types import JsonObject
 from run_agentic.domain.lifecycle import AgentLifecycleStatus
 
 
@@ -56,6 +57,23 @@ class DelegatePinService:
                 msg = f"Delegation would be deeper than {self._max_depth} levels."
                 issues.append(ErrorIssue((*loc, "key"), msg, "depth_exceeded"))
         return issues
+
+    async def handoff_issues(
+        self, step_index: int, handoff_key: str, pins: Sequence[AgentRef], output_schema: JsonObject
+    ) -> list[ErrorIssue]:
+        """A handoff's output becomes the supervisor's output, so its schema must be the same.
+
+        Proving that one JSON Schema implies another is not decidable in general, so the rule is
+        identity. The output is still validated against the supervisor's schema when it runs.
+        """
+        pin = next((pin for pin in pins if pin.key == handoff_key), None)
+        found = None if pin is None else await self._repository.find_version(pin.key, pin.version)
+        if found is None:  # an unpinned or unknown target is reported by the pin checks
+            return []
+        if found.version.config.output_schema != output_schema:
+            msg = "The handoff delegate's output schema must equal this supervisor's."
+            return [ErrorIssue(("steps", step_index, "handoff"), msg, "handoff_schema")]
+        return []
 
     @staticmethod
     def _eligibility(found: ResolvedAgentVersion, index: int) -> ErrorIssue | None:

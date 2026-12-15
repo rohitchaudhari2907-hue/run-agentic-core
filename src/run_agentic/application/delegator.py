@@ -172,18 +172,30 @@ class AgentDelegator:
     async def _invoke(
         self, record: DelegationRecord, key: str, arguments: Mapping[str, object]
     ) -> JsonObject:
+        holds_slot = False
         try:
             record, resolved, data = await self._authorise(record, key, arguments)
+            if resolved.agent.role is not AgentRole.SUPERVISOR:
+                await self._take_slot()
+                holds_slot = True
             start = self._dispatchable(record)
         except RunAgenticError as error:  # includes a delegate that could not be read
+            if holds_slot:
+                self._tree.work_ended()
             pinned = self._pins.get(record.agent_key)
             await self._record_refusal(replace(record, version=pinned), error)
+            raise
+        except BaseException:  # cancelled while waiting for a slot
+            if holds_slot:
+                self._tree.work_ended()
             raise
         task = asyncio.get_running_loop().create_task(
             self._runner.run_delegate(resolved, data, start)
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        if holds_slot:
+            task.add_done_callback(lambda _: self._tree.work_ended())
         logger.info(
             "delegating",
             extra={
@@ -235,6 +247,23 @@ class AgentDelegator:
         if issues:
             raise DelegateInputInvalidError(details=issues)
         return record, resolved, data
+
+    async def _take_slot(self) -> None:
+        """Wait for one of the tree's work slots, but never past what a child could still use.
+
+        Only delegates that do work hold a slot. A supervisor waiting for its own children holds
+        none, so nested supervisors make progress even when the cap is one.
+        """
+        tree = self._tree
+        usable = self._context.remaining_seconds() - self._policy.reserve_seconds
+        if usable < self._policy.min_slice_seconds:
+            raise AgentTimeoutError
+        try:
+            async with asyncio.timeout(usable - self._policy.min_slice_seconds):
+                await tree.slots.acquire()
+        except TimeoutError:
+            raise AgentTimeoutError from None
+        tree.work_started()
 
     def _dispatchable(self, record: DelegationRecord) -> ChildStart:
         """The last checks, with no ``await`` between them and the launch."""

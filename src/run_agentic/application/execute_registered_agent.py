@@ -39,6 +39,7 @@ from run_agentic.application.agent_factory import AgentFactory
 from run_agentic.application.delegator import AgentDelegator, ChildStart, DelegationPolicy
 from run_agentic.application.execute_agent import AgentExecutionReport, ExecuteAgentUseCase
 from run_agentic.application.limits import PayloadLimits
+from run_agentic.application.llm_config import usd_to_micros
 from run_agentic.application.ports import (
     AgentRepository,
     CompiledSchema,
@@ -96,6 +97,11 @@ from run_agentic.domain.llm import (
     ModelRef,
     ModelRunSummary,
     RunBudget,
+)
+from run_agentic.domain.orchestration import (
+    WORKFLOW_RUNTIME_TYPE,
+    WorkflowLimits,
+    parse_workflow,
 )
 from run_agentic.domain.tools import ToolInvocationRecord
 
@@ -173,18 +179,31 @@ class ExecuteRegisteredAgentUseCase:
             if self._delegations is None or self._history is None:
                 # Refused before any record, runtime or side effect.
                 raise OrchestrationUnavailableError
-            limit = policy.max_run_cost_micros
-            tree = RunTree(
-                max_depth=policy.max_depth,
-                max_delegations=policy.max_delegations,
-                max_parallel=policy.max_parallel,
-                budget=None if limit is None else RunBudget(limit),
-            )
+            tree = self._new_tree(resolved)
         return await self._execute(
             resolved, raw_input, correlation_id=correlation_id, started=started, tree=tree
         )
 
     # --- delegation (M6) -----------------------------------------------------------------------
+
+    def _new_tree(self, resolved: ResolvedAgentVersion) -> RunTree:
+        """The run's limits: the operator's caps, lowered (never raised) by a workflow's own."""
+        policy = self._delegation_policy
+        wanted = WorkflowLimits()
+        if resolved.agent.runtime_type == WORKFLOW_RUNTIME_TYPE:
+            wanted = parse_workflow(resolved.version.config.runtime_config).limits
+        cost = policy.max_run_cost_micros
+        if wanted.max_cost_usd is not None:
+            own = usd_to_micros(wanted.max_cost_usd)
+            cost = own if cost is None else min(cost, own)
+        return RunTree(
+            max_depth=min(policy.max_depth, wanted.max_depth or policy.max_depth),
+            max_delegations=min(
+                policy.max_delegations, wanted.max_delegations or policy.max_delegations
+            ),
+            max_parallel=min(policy.max_parallel, wanted.max_parallel or policy.max_parallel),
+            budget=None if cost is None else RunBudget(cost),
+        )
 
     async def check_delegate_input(
         self, resolved: ResolvedAgentVersion, raw_input: Mapping[str, object]

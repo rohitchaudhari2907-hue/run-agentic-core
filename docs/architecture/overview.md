@@ -87,9 +87,9 @@ The `llm` runtime calls `LlmGateway`, which owns routing, retries, fallback, dea
 
 Only trusted Python handlers call tools; no model receives a tool or a tool result. REST and MCP reach only operator-named connections. Tool output is untrusted data (ADR-0018, ADR-0019).
 
-## M6: Orchestration (Phases 1 and 2 implemented)
+## M6: Orchestration (Phases 1 to 3 implemented)
 
-Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pins, the `workflow` runtime declaration (`domain/orchestration.py`), publication checks (`DelegatePinService`, `AgentRepository.find_version`) and, in memory mode, sequential delegation through `AgentDelegator`. Children run through the same use case; `DelegationRepository` stores the child record with its parent link in one step and resolves the delegation with the child's terminal write. Without that store (PostgreSQL) a supervisor is refused before anything is recorded.
+Implemented: the `supervisor` and `specialist` roles, `AgentConfig.delegates` pins, the `workflow` runtime declaration (`domain/orchestration.py`), publication checks (`DelegatePinService`, `AgentRepository.find_version`) and, in memory mode, delegation through `AgentDelegator`: sequential, conditional and parallel workflow steps, nested supervisors and a terminal handoff (`WorkflowRuntime`). The run's `RunTree` holds the shared counters, the budget and the working-delegate places; only leaf delegates take a place. Children run through the same use case; `DelegationRepository` stores the child record with its parent link in one step and resolves the delegation with the child's terminal write. Without that store (PostgreSQL) a supervisor is refused before anything is recorded.
 
 ```
  workflow runtime │ Python supervisor ──▶ AgentDelegator ──▶ ExecuteRegisteredAgentUseCase (child)

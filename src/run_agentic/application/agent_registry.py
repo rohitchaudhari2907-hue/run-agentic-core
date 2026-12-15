@@ -40,7 +40,11 @@ from run_agentic.domain.errors import (
     RunAgenticError,
     UnsupportedRoleError,
 )
-from run_agentic.domain.orchestration import role_issues
+from run_agentic.domain.orchestration import (
+    WORKFLOW_RUNTIME_TYPE,
+    parse_workflow,
+    role_issues,
+)
 from run_agentic.domain.tools import ToolRef
 
 logger = logging.getLogger(__name__)
@@ -271,6 +275,9 @@ class AgentRegistryService:
                 )
                 if issues:
                     raise InvalidAgentConfigurationError(details=issues)
+                issues = await self._handoff_issues(snapshot.agent.runtime_type, current.config)
+                if issues:
+                    raise InvalidAgentConfigurationError(details=issues)
         published = await self._repository.publish_version(
             agent_id, number, expected_revision=expected_revision, now=self._clock()
         )
@@ -278,6 +285,20 @@ class AgentRegistryService:
             "agent version published", extra={"agent_id": str(agent_id), "agent_version": number}
         )
         return published
+
+    async def _handoff_issues(self, runtime_type: str, config: AgentConfig) -> list[ErrorIssue]:
+        if runtime_type != WORKFLOW_RUNTIME_TYPE:
+            return []
+        workflow = parse_workflow(config.runtime_config)
+        handoff = workflow.handoff
+        if handoff is None:
+            return []
+        issues = await self._delegate_pins.handoff_issues(
+            len(workflow.items) - 1, handoff.delegate, config.delegates, config.output_schema
+        )
+        return [
+            ErrorIssue(("runtime_config", *issue.loc), issue.msg, issue.type) for issue in issues
+        ]
 
     async def archive_version(
         self, agent_id: UUID, number: int, *, expected_revision: int

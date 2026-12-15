@@ -1,21 +1,24 @@
 """The delegation boundary (M6 Phase 2): limits, retained interfaces, records and shared budget."""
 
 import asyncio
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
-from support.delegation import Handlers, body, relay_supervisor, settings
+from support.delegation import (
+    Handlers,
+    World,
+    body,
+    calls,
+    leaf,
+    relay_supervisor,
+)
 from support.executions import make_record
 from support.llm import PRICES, fail, ok, policy, runtime_config
 
-from run_agentic.api.container import Container
-from run_agentic.application.agent_registry import AgentConfigInput, RegisterAgentCommand
 from run_agentic.application.llm_gateway import LlmGateway
-from run_agentic.domain.agent_registry import AgentRef, AgentRole
 from run_agentic.domain.agents import ParentLink
 from run_agentic.domain.delegation import (
     DelegationOutcome,
@@ -32,7 +35,6 @@ from run_agentic.domain.errors import (
 )
 from run_agentic.domain.executions import (
     ExecutionOutcome,
-    ExecutionQuery,
     ExecutionRecord,
     ExecutionRecordStatus,
 )
@@ -40,80 +42,14 @@ from run_agentic.domain.llm import AttemptOutcome, ModelRef, RunBudget
 from run_agentic.domain.orchestration import resolve_pointer
 from run_agentic.infrastructure.in_memory_execution_history import InMemoryExecutionHistory
 from run_agentic.infrastructure.llm.fake import FakeLlmProvider, FakeStep
-from run_agentic.main import create_app
 
 S = ExecutionRecordStatus
 Outcome = DelegationOutcome
 
 
-class World:
-    def __init__(self, handlers: Handlers, **app_arguments: Any) -> None:
-        self.handlers = handlers
-        overrides = app_arguments.pop("overrides", {})
-        app = create_app(
-            settings(**overrides), python_handlers=handlers.registry(), **app_arguments
-        )
-        self.container: Container = app.state.container
-        history = self.container.persistence.history
-        assert isinstance(history, InMemoryExecutionHistory)
-        self.history = history
-
-    async def publish(self, payload: dict[str, Any], *, checked: bool = True) -> UUID:
-        config = payload["config"]
-        command = RegisterAgentCommand(
-            payload["key"],
-            payload["runtime_type"],
-            AgentRole(payload["role"]),
-            AgentConfigInput(
-                display_name=config["display_name"],
-                description="",
-                input_schema=config["input_schema"],
-                output_schema=config["output_schema"],
-                runtime_config=config["runtime_config"],
-                timeout_seconds=config.get("execution", {}).get("timeout_seconds"),
-                delegates=tuple(AgentRef(**pin) for pin in config.get("delegates", [])),
-            ),
-        )
-        agent_id = (await self.container.registry.register(command)).agent.agent_id
-        if checked:
-            await self.container.registry.publish(agent_id, 1, expected_revision=1)
-        else:  # stored data that publication would have refused
-            await self.container.repository.publish_version(
-                agent_id, 1, expected_revision=1, now=make_record().started_at
-            )
-        return agent_id
-
-    def limit(self, **changes: Any) -> None:
-        executor = self.container.executor
-        executor._delegation_policy = replace(executor._delegation_policy, **changes)
-
-    async def run(self, agent_id: UUID, data: Mapping[str, object] | None = None) -> Any:
-        return await self.container.executor.execute(
-            agent_id, None, data or {}, correlation_id="delegation-0001"
-        )
-
-    async def records(self) -> list[ExecutionRecord]:
-        return list((await self.history.list(ExecutionQuery(limit=100))).items)
-
-    async def root(self, agent_id: UUID) -> ExecutionRecord:
-        (found,) = [r for r in await self.records() if r.agent_id == agent_id]
-        return found
-
-    async def delegations(self, agent_id: UUID) -> tuple[DelegationRecord, ...]:
-        return await self.history.list_delegations((await self.root(agent_id)).execution_id)
-
-
 @pytest.fixture
 def world() -> World:
     return World(Handlers())
-
-
-def calls(*targets: str, **arguments: Any) -> dict[str, Any]:
-    return {"targets": list(targets), "arguments": arguments}
-
-
-def leaf(key: str = "lookup", handler: str = "echo") -> dict[str, Any]:
-    return body(key, "specialist", "python", handler=handler)
 
 
 # --- nothing outlives its parent ----------------------------------------------------------------

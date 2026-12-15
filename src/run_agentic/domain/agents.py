@@ -1,5 +1,6 @@
 """Pure domain models for agent definitions, inputs and results (no framework imports)."""
 
+import asyncio
 import time
 import uuid
 from collections.abc import Mapping
@@ -105,6 +106,22 @@ class RunTree:
     budget: RunBudget | None = None
     delegations: int = 0
     """Children created so far, anywhere in the tree."""
+    active_work: int = 0
+    """Delegates doing work now. A supervisor waiting for its children holds no slot."""
+    peak_work: int = 0
+    """The most ``active_work`` ever reached; the cap must never be exceeded."""
+    slots: asyncio.Semaphore = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.slots = asyncio.Semaphore(self.max_parallel)
+
+    def work_started(self) -> None:
+        self.active_work += 1
+        self.peak_work = max(self.peak_work, self.active_work)
+
+    def work_ended(self) -> None:
+        self.active_work -= 1
+        self.slots.release()
 
 
 class AgentCaller(Protocol):

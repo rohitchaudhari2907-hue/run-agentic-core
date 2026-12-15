@@ -13,6 +13,7 @@ from run_agentic.domain.orchestration import (
     workflow_reference_issues,
 )
 from run_agentic.domain.tools import ToolRef
+from run_agentic.infrastructure.runtimes.workflow import holds
 
 PIN = AgentRef("lookup", 1)
 
@@ -84,7 +85,8 @@ def test_a_sequential_workflow_is_parsed() -> None:
     assert [s.step_id for s in parsed.steps] == ["a", "b"]
     assert parsed.steps[1].input["facts"].step_id == "a"
     assert parsed.steps[1].input["all"].step_id is None
-    assert parsed.output["answer"].step_id == "b"
+    assert parsed.output["answer"].pointers[0].step_id == "b"
+    assert parsed.handoff is None
 
 
 @pytest.mark.parametrize(
@@ -96,10 +98,10 @@ def test_a_sequential_workflow_is_parsed() -> None:
         ({"steps": "x", "output": {}}, ("steps",), "limit"),
         ({"steps": [step(f"s{i}") for i in range(17)], "output": {}}, ("steps",), "limit"),
         (workflow() | {"state": {}}, (), "extra_forbidden"),
-        (workflow(step() | {"when": {}}), ("steps", 0), "extra_forbidden"),
-        (workflow({"parallel": []}), ("steps", 0), "extra_forbidden"),
+        (workflow(step() | {"when": {}}), ("steps", 0, "when"), "condition"),
+        (workflow({"parallel": []}), ("steps", 0, "parallel"), "limit"),
         (workflow(step() | {"compensate": {}}), ("steps", 0), "extra_forbidden"),
-        (workflow({"id": "a", "handoff": "x", "input": {}}), ("steps", 0), "extra_forbidden"),
+        (workflow({"id": "a", "handoff": "writer", "input": {}}), ("output",), "handoff"),
         (workflow("x"), ("steps", 0), "type_error"),  # type: ignore[arg-type]
         (workflow(step("A")), ("steps", 0, "id"), "pattern"),
         (workflow(step("a"), step("a")), ("steps", 1, "id"), "duplicate"),
@@ -179,3 +181,179 @@ def test_the_role_runtime_and_delegates_matrix(
 ) -> None:
     config = make_config(delegates=delegates)
     assert [issue.loc for issue in role_issues(role, runtime, config)] == locations
+
+
+# --- Phase 3: conditions, groups, handoff, first_of and limits -----------------------------------
+
+
+def parsed_condition(when: dict[str, Any]) -> Any:
+    return parse_workflow(workflow(step() | {"when": when})).steps[0].when
+
+
+@pytest.mark.parametrize(
+    ("when", "state", "expected"),
+    [
+        ({"equals": ["/input/a", "x"]}, {"input": {"a": "x"}}, True),
+        ({"equals": ["/input/a", "x"]}, {"input": {"a": "y"}}, False),
+        ({"equals": ["/input/a", "x"]}, {"input": {}}, False),  # missing: never equal
+        ({"not_equals": ["/input/a", "x"]}, {"input": {"a": "y"}}, True),
+        ({"not_equals": ["/input/a", "x"]}, {"input": {"a": "x"}}, False),
+        ({"not_equals": ["/input/a", "x"]}, {"input": {}}, True),  # missing: not equal
+        ({"exists": "/input/a"}, {"input": {"a": None}}, True),
+        ({"exists": "/input/a"}, {"input": {}}, False),
+        ({"equals": ["/input/a", 1]}, {"input": {"a": True}}, False),  # True is not 1
+        ({"equals": ["/input/a", True]}, {"input": {"a": 1}}, False),
+        ({"equals": ["/input/a", 1]}, {"input": {"a": 1}}, True),
+        ({"equals": ["/input/a", None]}, {"input": {"a": None}}, True),
+    ],
+)
+def test_conditions_compare_exactly(
+    when: dict[str, Any], state: dict[str, Any], expected: bool
+) -> None:
+    assert holds(parsed_condition(when), state) is expected
+
+
+@pytest.mark.parametrize(
+    ("when", "loc"),
+    [
+        ({}, ("steps", 0, "when")),
+        ({"equals": ["/input/a", "x"], "exists": "/input/a"}, ("steps", 0, "when")),
+        ({"matches": ["/input/a", "x"]}, ("steps", 0, "when")),
+        ({"equals": "/input/a"}, ("steps", 0, "when", "equals")),
+        ({"equals": ["/input/a"]}, ("steps", 0, "when", "equals")),
+        ({"equals": ["/input/a", {"x": 1}]}, ("steps", 0, "when", "equals", 1)),
+        ({"equals": ["/input/a", "x" * 129]}, ("steps", 0, "when", "equals", 1)),
+        ({"equals": ["input/a", "x"]}, ("steps", 0, "when", "equals", 0)),
+        ({"exists": 5}, ("steps", 0, "when", "exists")),
+    ],
+)
+def test_a_malformed_condition_is_refused(when: dict[str, Any], loc: tuple[Any, ...]) -> None:
+    assert refused(workflow(step() | {"when": when}))[0] == loc
+
+
+def test_groups_handoff_first_of_and_limits_are_parsed() -> None:
+    parsed = parse_workflow(
+        {
+            "steps": [
+                {"parallel": [step("a"), step("b", "other", x="/input/x")]},
+                {"id": "end", "handoff": "writer", "input": {"facts": "/steps/a/output"}},
+            ],
+            "limits": {"max_parallel": 2, "max_cost_usd": 0.5},
+        }
+    )
+    group, last = parsed.items
+    assert [branch.step_id for branch in group.branches] == ["a", "b"]  # type: ignore[union-attr]
+    assert parsed.handoff is last
+    assert [s.step_id for s in parsed.steps] == ["a", "b", "end"]
+    assert (parsed.limits.max_parallel, parsed.limits.max_cost_usd) == (2, 0.5)
+    assert parsed.output == {}
+
+    first = parse_workflow(workflow(step(), x={"first_of": ["/input/a", "/steps/a/output"]}))
+    assert first.output["x"].first_of
+    assert [p.text for p in first.output["x"].pointers] == ["/input/a", "/steps/a/output"]
+
+
+@pytest.mark.parametrize(
+    ("document", "loc", "kind"),
+    [
+        ({"steps": [{"parallel": [step("a")]}], "output": {}}, ("steps", 0, "parallel"), "limit"),
+        (
+            {"steps": [{"parallel": [step("a"), step("a")]}], "output": {}},
+            ("steps", 0, "parallel", 1, "id"),
+            "duplicate",
+        ),
+        (
+            {"steps": [{"parallel": [step("a"), "x"]}], "output": {}},
+            ("steps", 0, "parallel", 1),
+            "type_error",
+        ),
+        (
+            {"steps": [{"parallel": [step("a"), step("b")], "x": 1}], "output": {}},
+            ("steps", 0),
+            "extra_forbidden",
+        ),
+        (
+            {"steps": [{"id": "e", "handoff": "writer", "delegate": "writer", "input": {}}]},
+            ("steps", 0),
+            "extra_forbidden",
+        ),
+        (
+            {"steps": [{"id": "e", "handoff": "writer", "input": {}}, step("a")]},
+            ("steps", 0),
+            "handoff",
+        ),
+        (
+            {
+                "steps": [
+                    {"id": "e", "handoff": "writer", "input": {}, "when": {"exists": "/input"}}
+                ]
+            },
+            ("steps", 0, "when"),
+            "handoff",
+        ),
+        (
+            {"steps": [{"parallel": [step("a"), {"id": "e", "handoff": "writer", "input": {}}]}]},
+            ("steps", 0, "parallel", 1, "handoff"),
+            "handoff",
+        ),
+        (
+            {"steps": [step()], "output": {"x": {"first_of": []}}},
+            ("output", "x", "first_of"),
+            "limit",
+        ),
+        (
+            {"steps": [step()], "output": {"x": {"first_of": ["/input"], "y": 1}}},
+            ("output", "x"),
+            "extra_forbidden",
+        ),
+        (
+            {
+                "steps": [step(f"s{i}") for i in range(10)]
+                + [{"parallel": [step(f"p{i}") for i in range(8)]}],
+                "output": {},
+            },
+            ("steps",),
+            "limit",
+        ),
+        ({"steps": [step()], "output": {}, "limits": 5}, ("limits",), "type_error"),
+        ({"steps": [step()], "output": {}, "limits": {"x": 1}}, ("limits",), "extra_forbidden"),
+        (
+            {"steps": [step()], "output": {}, "limits": {"max_depth": 0}},
+            ("limits", "max_depth"),
+            "limit",
+        ),
+        (
+            {"steps": [step()], "output": {}, "limits": {"max_depth": True}},
+            ("limits", "max_depth"),
+            "limit",
+        ),
+        (
+            {"steps": [step()], "output": {}, "limits": {"max_cost_usd": 0}},
+            ("limits", "max_cost_usd"),
+            "limit",
+        ),
+    ],
+)
+def test_malformed_phase_3_shapes_are_refused(
+    document: Any, loc: tuple[str | int, ...], kind: str
+) -> None:
+    assert refused(document) == (loc, kind)
+
+
+def test_references_inside_groups_conditions_and_handoff() -> None:
+    parsed = parse_workflow(
+        {
+            "steps": [
+                {"parallel": [step("a", x="/steps/b/output"), step("b")]},  # a sibling
+                step("c", y="/steps/a/output") | {"when": {"exists": "/steps/zzz/output"}},
+                {"id": "end", "handoff": "stranger", "input": {"z": "/steps/end/output"}},
+            ],
+        }
+    )
+    found = workflow_reference_issues(parsed, frozenset({"lookup"}))
+    assert [(issue.loc, issue.type) for issue in found] == [
+        (("steps", 0, "parallel", 0, "input", "x"), "unknown_step"),
+        (("steps", 1, "when"), "unknown_step"),
+        (("steps", 2, "handoff"), "not_pinned"),
+        (("steps", 2, "input", "z"), "unknown_step"),
+    ]

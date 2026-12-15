@@ -6,5 +6,6 @@
 | M4 LLM gateway (offline fake provider) | [specification 004](../specifications/004-llm-gateway.md) | `python scripts\demo\m4_demo.py` |
 | M5 prompts and tools | [M5 walkthrough](m5-manual-walkthrough.md) | `scripts\demo\m5_demo.ps1` |
 | M6 Phase 2 delegation (memory mode) | [M6 Phase 2 walkthrough](m6-phase2-delegation-walkthrough.md) | none; run in Swagger |
+| M6 Phase 3 routing, parallel, handoff (memory mode) | [M6 Phase 3 walkthrough](m6-phase3-routing-walkthrough.md) | none; run in Swagger |
 
 Demonstrations use the disposable database `run_agentic_test` or memory, never `run_agentic_db`. The automated suite empties `run_agentic_test`.
