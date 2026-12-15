@@ -33,6 +33,7 @@ def test_all_tables_live_in_run_core() -> None:
         "run_core.tools",
         "run_core.tool_versions",
         "run_core.tool_invocations",
+        "run_core.agent_delegations",  # revision 0004
     }
 
 
@@ -69,7 +70,12 @@ def test_expected_revision_is_the_migration_head_of_a_linear_history() -> None:
             }:
                 found[node.target.id] = ast.literal_eval(node.value)  # type: ignore[arg-type,union-attr]
         revisions[found["revision"]] = found["down_revision"]
-    assert revisions == {"0001": None, "0002": "0001", "0003": "0002"}  # one linear chain
+    assert revisions == {
+        "0001": None,
+        "0002": "0001",
+        "0003": "0002",
+        "0004": "0003",
+    }  # one linear chain
     heads = set(revisions) - {down for down in revisions.values() if down}
     assert heads == {EXPECTED_SCHEMA_REVISION}
 

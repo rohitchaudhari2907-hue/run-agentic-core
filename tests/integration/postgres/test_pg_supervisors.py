@@ -1,6 +1,7 @@
-"""Supervisors and v0.5.0 configurations on PostgreSQL revision 0003 (M6 Phase 1).
+"""Supervisors and v0.5.0 configurations on PostgreSQL revision 0004 (M6 Phases 1 and 4).
 
-No migration: delegate pins live in the agent version's existing JSONB column.
+Delegate pins live in the agent version's existing JSONB column; since Phase 4 the delegation
+records live in ``agent_delegations`` and supervisors execute.
 """
 
 import json
@@ -94,7 +95,7 @@ def body(key: str, role: str, pins: list[dict[str, Any]] | None = None) -> dict[
     return {"key": key, "runtime_type": runtime, "role": role, "config": config}
 
 
-def test_publish_checks_stored_delegates_and_execution_is_refused(
+def test_publish_checks_stored_delegates_and_the_supervisor_then_executes(
     clean_tables: None,
     pg_settings: IntegrationTestDatabaseSettings,
     owner_connection: Connection,
@@ -118,20 +119,34 @@ def test_publish_checks_stored_delegates_and_execution_is_refused(
         assert (config["delegates"], config["config_schema_version"]) == (pins, 3)
 
         run = api.post(f"{AGENTS}/{boss_id}/execute", json={"input": {}})
-        assert (run.status_code, run.json()["error"]["code"]) == (503, "ORCHESTRATION_UNAVAILABLE")
-        assert api.get("/api/v1/executions").json()["total"] == 0
+        assert run.status_code == 200, run.text
+        (made,) = run.json()["delegations"]
+        assert (made["agent_key"], made["version"], made["outcome"]) == (
+            "pg-lookup",
+            1,
+            "succeeded",
+        )
+        parent_id = run.json()["execution_id"]
+        child = api.get(f"/api/v1/executions/{made['child_execution_id']}").json()
+        assert child["parent"] == {"execution_id": parent_id, "sequence": 1, "depth": 1}
+        assert (child["agent_key"], child["status"]) == ("pg-lookup", "completed")
+        parent = api.get(f"/api/v1/executions/{parent_id}").json()
+        assert (parent["parent"], parent["delegations"]) == (None, run.json()["delegations"])
+        assert api.get("/api/v1/executions").json()["total"] == 2
+        listed = api.get("/api/v1/executions", params={"parent_execution_id": parent_id}).json()
+        assert [row["execution_id"] for row in listed["items"]] == [child["execution_id"]]
 
     rows = owner_connection.execute(
-        text("SELECT count(*) FROM run_core.agent_executions")
+        text("SELECT count(*) FROM run_core.agent_delegations")
     ).scalar_one()
     owner_connection.commit()
-    assert rows == 0
+    assert rows == 1
 
 
-def test_no_execution_has_a_parent_in_postgresql_yet(
+def test_a_plain_execution_has_no_parent_and_no_children(
     clean_tables: None, pg_settings: IntegrationTestDatabaseSettings
 ) -> None:
-    """The child filter must not be ignored: without delegation storage it matches nothing."""
+    """The child filter is real: an execution that delegated nothing has no children."""
     app = create_app(settings_for(pg_settings))
     options = {"loop_factory": selector_loop_factory}
     with TestClient(app, raise_server_exceptions=False, backend_options=options) as api:

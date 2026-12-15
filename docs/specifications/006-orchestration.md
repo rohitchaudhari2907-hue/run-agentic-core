@@ -306,7 +306,7 @@ The operator opens `GET /api/v1/executions/E1` (provisional fields):
 
 Revision `0003` already allows the three roles, an additional `delegates` key in `agent_versions.config`, and child runs as ordinary execution rows with their own attempts and tool calls. It cannot list refused delegations, find a child's parent, or close them atomically on reconciliation.
 
-- **`0004` (Phase 4):** `agent_delegations` (primary key parent execution and sequence; run ID, step path, mode, target key, version and version ID, unique nullable child execution ID, depth, state `created`/`started`/`resolved`, outcome, safe code, timestamps, `retry_of`; no payload column; a trigger allows only forward transitions) and `run_budget_reservations`.
+- **`0004` (Phase 4, built):** `agent_delegations`: primary key parent execution and sequence; step, target key, version and version ID, unique nullable child execution ID, depth, state `created`/`started`/`resolved`, outcome, safe error code, three timestamps; no payload column; a partial index of unresolved links for reconciliation; a trigger that allows only forward transitions and never changes a resolved row; `SELECT, INSERT, UPDATE` for the runtime role only. **Deviation from the plan above, recorded here:** `run_id`, `mode` and `retry_of` are not in `0004` (nothing writes them before Phases 5 and 6; they are added by `0005`, additively), and `run_budget_reservations` is deferred to `0005` as well: a reservation can only be read after a restart by a resume, which arrives in Phase 6, so a table in `0004` would be written and never read. The shared budget stays in process memory, as in Phases 2 and 3.
 - **`0005` (Phase 6):** `workflow_runs` (state, owner execution, fencing number, expiry), `workflow_checkpoints`, `execution_requests` (idempotency).
 
 `agent_executions` does not change. Upgrades are additive; downgrades are destructive and guarded as in `0001`-`0003`. Migrations remain explicit commands.
@@ -321,12 +321,12 @@ Revision `0003` already allows the three roles, an additional `delegates` key in
 | 1 | Roles, `delegates` pins, `workflow` configuration validation, publication checks | supervisors can be published, not executed |
 | 2 | `AgentDelegator`, sequential `workflow`, `HandlerRequest.agents`, disablement, limits, memory records and API | the user story in Swagger, memory mode |
 | 3 | Conditions, parallel, nesting, handoff, router enum, fake `choose` | execution shapes complete in memory |
-| 4 | Revision `0004`, PostgreSQL delegations and reservations, tree reconciliation, process-kill tests | durable execution tree |
+| 4 | Revision `0004`, PostgreSQL delegations (reservations moved to `0005`), tree reconciliation, process-kill tests | durable execution tree |
 | 5 | Pre-dispatch retries, compensation | failure handling |
 | 6 | Revision `0005`, checkpoint and resume, request deduplication | roadmap acceptance coverable |
 | 7 | Demo script, walkthrough, acceptance review, version `0.6.0` | awaiting release approval |
 
-Until Phase 2 every supervisor execution is refused, and until Phase 4 it stays refused in PostgreSQL mode (`ORCHESTRATION_UNAVAILABLE`). Every phase: full suite and Ruff, coverage at least 90%, offline providers and loopback services only, M5 demonstration still passing, `run_agentic_db` untouched.
+Until Phase 2 every supervisor execution was refused; until Phase 4 it was refused in PostgreSQL mode (`ORCHESTRATION_UNAVAILABLE`). Since Phase 4 supervisors execute on both backends. Every phase: full suite and Ruff, coverage at least 90%, offline providers and loopback services only, M5 demonstration still passing, `run_agentic_db` untouched.
 
 ### 15.1 Phase 1 acceptance criteria
 
@@ -374,6 +374,19 @@ API changes against v0.5.0, additive: optional `delegations` on `AgentExecuteRes
 Evidence: `tests/unit/test_workflow_shapes.py`, `tests/api/test_workflow_shapes_api.py`, `tests/unit/domain/test_orchestration_domain.py`, and the walkthrough of section 16.3 run against the launcher (see the Phase 3 report for the verified counts). The mutation checks used while writing the tests: removing the tree-wide places fails the whole-tree cap test; making supervisors take a place fails the cap-of-one test.
 
 **Not done in Phase 3:** a durable tree (PostgreSQL, Phase 4); delegation retries and compensation (Phase 5); checkpoint, resume and request deduplication (Phase 6); lower limits for Python supervisors; limits of a nested supervisor applied inside a larger tree.
+
+### 15.4 Phase 4 acceptance criteria
+
+1. Revision `0004` upgrades a populated `0003` database without changing a row; the constraints, trigger, indexes and runtime grants of `agent_delegations` are as specified, `alembic check` reports no drift, and the guarded downgrade and re-upgrade work on the disposable database only.
+2. Parent-to-child listing and child-to-parent lookup use only `agent_delegations.child_execution_id`. An inherited correlation ID never establishes parenthood.
+3. The child's RUNNING record and the delegation link are one transaction; a pre-dispatch refusal is recorded on the parent and creates no child; the start mark is committed before the delegate runs; the child's terminal write resolves its link in the same transaction.
+4. Simultaneous siblings on independent connections get unique sequences and exactly one child each; two claims on one sequence or one child produce one winner and no residue; no transaction is open while a child runs.
+5. Reconciliation: a link whose child is terminal is resolved from the child's status; a link never started is `not_dispatched` and its child `failed` (`DELEGATION_NOT_STARTED`); a started link with a stale child is `outcome_unknown` and the child `interrupted`. Nothing is replayed, repeated reconciliation changes nothing, and a late write never overwrites a reconciled record.
+6. The shared history and delegation contracts pass on memory and on PostgreSQL; supervisors execute on PostgreSQL through the normal execution path.
+
+Evidence: `tests/contract/delegation_contract.py` (memory: `test_in_memory_delegations.py`; PostgreSQL: `test_pg_delegation_contract.py`), `test_migration_0004.py`, `test_pg_delegation_concurrency.py`, `test_pg_delegation_restart.py`, `test_pg_supervisors.py`, and the walkthrough [m6-phase4-restart-walkthrough.md](../testing/m6-phase4-restart-walkthrough.md). In `test_pg_delegation_restart.py` the kill of the host process is real in every test and the remote service's receipt count stays at one. **One window is injected and labelled so in the test:** a process crash cannot leave a finished child beside an open link (one transaction writes both), so that case is produced by a direct SQL write to the child's record and shown to reconcile from the child's outcome.
+
+**Not done in Phase 4:** run IDs, delegation retries and compensation (Phase 5); checkpoints, resume, request deduplication and reservations (Phase 6, revision `0005`); `run_agentic_db` is not migrated.
 
 ## 16. Walkthrough
 
@@ -691,3 +704,7 @@ An unpinned delegate from a Python supervisor and a cancelled request cannot be 
 ### 16.3 Phase 3: routing, parallel branches, handoff (memory mode)
 
 The complete step-by-step guide, with every request body, is [docs/testing/m6-phase3-routing-walkthrough.md](../testing/m6-phase3-routing-walkthrough.md). Summary of what it shows against the plain launcher: an offline router specialist (a `mock` agent whose output schema is the enum `alpha`/`beta`) and a supervisor that maps each value to an explicitly pinned branch; the child histories of both choices (router + one branch each); an invalid value (`gamma`: router child `failed`, no branch child, 500 `AGENT_OUTPUT_INVALID`); a parallel fan-out; a handoff; a fail-fast group (lowered `max_parallel` of 1: one child, 504 `AGENT_TIMEOUT`, the second branch never created); and the two publication refusals (`handoff_schema`, `unknown_step`).
+
+### 16.4 Phase 4: a supervisor survives a process crash (PostgreSQL test database)
+
+The complete guide is [docs/testing/m6-phase4-restart-walkthrough.md](../testing/m6-phase4-restart-walkthrough.md). It starts `scripts/demo/m6_restart_host.py` (the normal server on `run_agentic_test`, offline `fake` model, recovery grace 0, no demo handlers), runs a `workflow` supervisor whose `llm` child uses the `hang` model, kills the process with `Stop-Process -Force`, restarts it and reads the parent, the child and the delegation before anything else is executed: parent and child `interrupted`, the delegation `outcome_unknown`, one child under the parent.

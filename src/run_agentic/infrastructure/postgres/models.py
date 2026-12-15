@@ -571,3 +571,95 @@ class ToolInvocationRow(Base):
             name="non_negative",
         ),
     )
+
+
+class AgentDelegationRow(Base):
+    """One delegation of a supervisor execution (revision 0004, specification 006 section 6).
+
+    Keyed ``(parent_execution_id, sequence)``. A delegation that created a child names it in the
+    unique ``child_execution_id`` and is the **only** place a parent link is stored; a refusal
+    before dispatch has no child. Metadata only: no column can hold an input or an output."""
+
+    __tablename__ = "agent_delegations"
+
+    parent_execution_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey(
+            f"{SCHEMA}.agent_executions.execution_id", ondelete="RESTRICT", onupdate="RESTRICT"
+        ),
+        primary_key=True,
+    )
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    depth: Mapped[int] = mapped_column(SmallInteger)
+    step: Mapped[str | None] = mapped_column(String(32))
+    agent_key: Mapped[str] = mapped_column(String(63, collation="C"))
+    agent_version: Mapped[int | None] = mapped_column(Integer)
+    version_id: Mapped[UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey(f"{SCHEMA}.agent_versions.version_id", ondelete="RESTRICT", onupdate="RESTRICT"),
+    )
+    child_execution_id: Mapped[UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey(
+            f"{SCHEMA}.agent_executions.execution_id", ondelete="RESTRICT", onupdate="RESTRICT"
+        ),
+    )
+    state: Mapped[str] = mapped_column(String(10))
+    outcome: Mapped[str | None] = mapped_column(String(20))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(_UTC)
+    started_at: Mapped[datetime | None] = mapped_column(_UTC)
+    completed_at: Mapped[datetime | None] = mapped_column(_UTC)
+
+    __table_args__ = (
+        UniqueConstraint("child_execution_id", name="uq_agent_delegations_child_execution_id"),
+        Index(
+            "ix_agent_delegations_open",
+            "child_execution_id",
+            postgresql_where=text("state <> 'resolved'"),
+        ),
+        CheckConstraint("sequence >= 1", name="sequence_positive"),
+        CheckConstraint("depth >= 1", name="depth_positive"),
+        CheckConstraint("step IS NULL OR step ~ '^[a-z][a-z0-9_-]{0,31}$'", name="step_format"),
+        CheckConstraint("agent_key ~ '^[a-z][a-z0-9-]{1,62}$'", name="agent_key_format"),
+        CheckConstraint(
+            "agent_version IS NULL OR agent_version >= 1", name="agent_version_positive"
+        ),
+        CheckConstraint(
+            "child_execution_id IS NULL OR child_execution_id <> parent_execution_id",
+            name="child_is_not_parent",
+        ),
+        CheckConstraint("state IN ('created', 'started', 'resolved')", name="state"),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('succeeded', 'failed', 'timed_out', 'cancelled', "
+            "'not_dispatched', 'outcome_unknown')",
+            name="outcome",
+        ),
+        CheckConstraint(
+            "(state = 'resolved') = (outcome IS NOT NULL) "
+            "AND (state = 'resolved') = (completed_at IS NOT NULL)",
+            name="state_matches_outcome",
+        ),
+        CheckConstraint(
+            "(state <> 'created' OR started_at IS NULL) "
+            "AND (state <> 'started' OR started_at IS NOT NULL)",
+            name="start_mark",
+        ),
+        CheckConstraint(
+            "(child_execution_id IS NULL) = (version_id IS NULL) "
+            "AND (child_execution_id IS NULL OR agent_version IS NOT NULL)",
+            name="child_names_version",
+        ),
+        CheckConstraint(
+            "child_execution_id IS NOT NULL OR (state = 'resolved' AND outcome = 'not_dispatched' "
+            "AND started_at IS NULL AND error_code IS NOT NULL)",
+            name="refusal_shape",
+        ),
+        CheckConstraint(
+            "(outcome IS NULL OR outcome = 'succeeded') = (error_code IS NULL)",
+            name="error_code_matches_outcome",
+        ),
+        CheckConstraint(
+            "error_code IS NULL OR error_code ~ '^[A-Z][A-Z0-9_]{0,63}$'", name="error_code_format"
+        ),
+    )

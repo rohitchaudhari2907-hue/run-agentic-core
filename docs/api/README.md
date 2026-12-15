@@ -112,7 +112,7 @@ The execute response and `GET /api/v1/executions/{id}` report `tool_calls`: `seq
 
 A refusal the handler does not catch fails the execution: 403 `TOOL_NOT_PERMITTED` or `TOOL_APPROVAL_REQUIRED`, 409 `TOOL_KIND_DISABLED`, 422 `TOOL_INPUT_INVALID` or `TOOL_LIMIT_EXCEEDED`, 502 `TOOL_OUTPUT_INVALID` or `TOOL_OUTCOME_UNKNOWN`, 503 `TOOL_UNAVAILABLE`, 504 `TOOL_TIMEOUT`. The error body carries `correlation_id` but no execution ID: find the run with `GET /api/v1/executions?agent_id=…&status=failed` and match `correlation_id`.
 
-## Supervisors (M6 Phases 1 to 3)
+## Supervisors (M6 Phases 1 to 4)
 
 `role` is `standalone` (default), `specialist` or `supervisor`. A supervisor uses the `workflow` or `python` runtime and needs `config.delegates: [{"key", "version"}]` (exact versions, one per key, at most 16). `workflow` is only for supervisors; its `runtime_config` is `{"steps": [...], "output", "limits"?}`. A step is `{"id", "delegate", "input", "when"?}`, a parallel group `{"parallel": [step, ...]}` (2 to 16 branches) or a terminal `{"id", "handoff", "input"}`. Mappings are field name to pointer (`/input/...` or `/steps/<earlier step>/output/...`). `when` is one of `{"equals": [pointer, literal]}`, `{"not_equals": [pointer, literal]}` or `{"exists": pointer}`. An `output` field may be `{"first_of": [pointer, ...]}`, the first pointer that exists (a skipped step has no output). A workflow that ends with a handoff has no `output`; the delegate's output is the supervisor's output. `limits` lowers the operator's caps for the run.
 
@@ -120,7 +120,7 @@ A draft checks shape and the role rules. Publication (422 `INVALID_AGENT_CONFIGU
 
 Specialists execute like standalone agents. A configuration without delegates is stored as before; with delegates its `config_schema_version` is 3.
 
-**Execution** uses the ordinary execute endpoint and runs the pinned delegates in order. It needs the memory backend; **in PostgreSQL mode every supervisor returns 503 `ORCHESTRATION_UNAVAILABLE`** and records nothing.
+**Execution** uses the ordinary execute endpoint and runs the pinned delegates in order. It runs on the memory backend and, since Phase 4, on PostgreSQL (revision `0004`); a backend without a delegation store still returns 503 `ORCHESTRATION_UNAVAILABLE` and records nothing. On PostgreSQL the parent link is stored in `agent_delegations` and survives a restart: after a crash the parent and child are `interrupted` and a started delegation reads `outcome_unknown` (never replayed); a delegation that never started reads `not_dispatched`.
 
 - The execute response and `GET /api/v1/executions/{id}` list `delegations` (`sequence`, `step`, `agent_key`, `version`, `child_execution_id`, `dispatched`, `outcome`, `error_code`, timestamps). A refused delegation has no child. No input or output is stored.
 - A child is an ordinary execution with its own ID, the parent's correlation ID and `parent {execution_id, sequence, depth}`. `GET /api/v1/executions?parent_execution_id=` lists children.

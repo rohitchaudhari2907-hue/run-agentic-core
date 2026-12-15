@@ -158,6 +158,7 @@ def build_postgres_persistence(settings: Settings) -> PersistenceBundle:
         prompts=PostgresPromptRepository(database),
         tools=PostgresToolRepository(database),
         tool_invocations=history,  # calls live with their execution, as in memory
+        delegations=history,  # and delegations link to theirs (revision 0004)
     )
 
 

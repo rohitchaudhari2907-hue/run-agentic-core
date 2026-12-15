@@ -369,7 +369,7 @@ async def test_upgrade_from_0002_keeps_every_row_readable_and_invents_nothing(
     before = snapshot(owner_connection)
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0003"]
+    assert revisions(owner_connection) == ["0004"]
     assert snapshot(owner_connection) == before  # not one existing value changed
     for table in NEW_TABLES:
         assert scalar(owner_connection, f"SELECT count(*) FROM run_core.{table}") == 0
@@ -421,7 +421,7 @@ def test_the_guard_blocks_the_0003_downgrade_without_the_disposable_marker(
     try:
         with pytest.raises(UnsafeTestDatabaseError):
             command.downgrade(alembic_cfg, "0002")
-        assert revisions(owner_connection) == ["0003"]
+        assert revisions(owner_connection) == ["0004"]
         assert scalar(owner_connection, "SELECT to_regclass('run_core.tool_invocations')")
     finally:
         owner_connection.rollback()
@@ -469,7 +469,7 @@ def test_downgrade_with_data_keeps_the_older_rows_and_reupgrades_empty(
     assert snapshot(owner_connection) == before
 
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0003"]
+    assert revisions(owner_connection) == ["0004"]
     for table in NEW_TABLES:
         assert scalar(owner_connection, f"SELECT count(*) FROM run_core.{table}") == 0
     owner_connection.rollback()
@@ -478,4 +478,4 @@ def test_downgrade_with_data_keeps_the_older_rows_and_reupgrades_empty(
 
 def test_the_database_ends_at_head(alembic_cfg: Config, owner_connection: Connection) -> None:
     command.upgrade(alembic_cfg, "head")
-    assert revisions(owner_connection) == ["0003"]
+    assert revisions(owner_connection) == ["0004"]

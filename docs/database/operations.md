@@ -10,7 +10,7 @@ Run every command from the repository root. `run_agentic_db` is the development 
 | Migrations (`alembic`) | `.env.migrations` or `RUN_AGENTIC_MIGRATION_*` | `run_agentic_migrator` (then `SET ROLE` owner) | `RUN_AGENTIC_MIGRATION_DATABASE_NAME` |
 | Tests and the demo | `.env.test` or `RUN_AGENTIC_TEST_DB_*` | `run_agentic_test_app` / `_migrator` | `run_agentic_test` only |
 
-The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0003`, but it cannot know whether you meant the development or the test database.
+The database that a command targets is the one named in the settings it reads. Check `RUN_AGENTIC_DATABASE_NAME` before starting the server; the server's startup refuses an over-privileged role and a schema that is not revision `0004`, but it cannot know whether you meant the development or the test database.
 
 ## Start, check, reconcile
 
@@ -35,6 +35,12 @@ Revision `0002` adds nullable columns to `agent_executions`, widens the token CH
 Rollback: restore the backup into a new database, then start the old build. `alembic downgrade 0001` exists but is destructive (attempt history and the usage of failed runs are lost) and is refused anywhere except a disposable `_test` database. `run_agentic_db` has **not** been migrated by this milestone work; that remains an explicit operator step.
 
 A process that died with a model call outstanding leaves an `in_flight` attempt on a `running` execution; `reconcile-executions` (also run at startup) resolves it as `outcome_unknown` and the execution as `interrupted`. Nothing is replayed.
+
+## Upgrading to revision 0004 (M6 Phase 4)
+
+Revision `0004` only adds the table `agent_delegations` (and its trigger function) with `SELECT, INSERT, UPDATE` for the runtime role; no existing row changes and nothing is backfilled, so executions made before the upgrade simply have no parent. This build refuses to start on `0003` (`DATABASE_SCHEMA_INCOMPATIBLE`) and v0.5.0 refuses `0004`: stop the application, back up as the owner role, `uv run alembic upgrade head` with the migration role, start the new build, check `GET /api/v1/health/ready`. `run_agentic_db` has not been upgraded.
+
+Rollback: restore the backup into a new database. `alembic downgrade 0003` drops every delegation record (executions keep their rows but lose their parent link) and is refused anywhere except a disposable `_test` database that carries the marker. After a crash, `reconcile-executions` (also run at startup) resolves each open delegation: from the child's status when the child already ended; `not_dispatched` when it never started; `outcome_unknown` when it had started. Nothing is replayed.
 
 ## Upgrading to revision 0003 (M5)
 
@@ -61,7 +67,7 @@ Troubleshooting: `LLM_ROUTE_NOT_ALLOWED` (409) means the provider or model left 
 ## The M4 demonstration (test database or memory)
 
 ```powershell
-.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0003
+.venv\Scripts\python.exe scripts\demo\m4_demo.py                      # run_agentic_test at revision 0004
 .venv\Scripts\python.exe scripts\demo\m4_demo.py --backend memory     # no database; skips the restart step
 ```
 

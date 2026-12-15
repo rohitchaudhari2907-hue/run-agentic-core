@@ -3,4 +3,4 @@
 from typing import Final
 
 SCHEMA_NAME: Final = "run_core"
-EXPECTED_SCHEMA_REVISION: Final = "0003"
+EXPECTED_SCHEMA_REVISION: Final = "0004"
